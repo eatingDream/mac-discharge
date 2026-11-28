@@ -228,7 +228,7 @@ struct ThemePalette {
         accentSoft: Color(red: 0.914, green: 0.925, blue: 0.996),          // #e9ecfe
         green: Color(red: 0.016, green: 0.471, blue: 0.341),               // #047857 (>=4.5:1 on greenSoft)
         greenSoft: Color(red: 0.882, green: 0.976, blue: 0.941),           // #e1f9f0
-        red: Color(red: 0.863, green: 0.149, blue: 0.149),                 // #dc2626
+        red: Color(red: 0.725, green: 0.110, blue: 0.110),                 // #b91c1c (>=4.5:1 on redSoft)
         redSoft: Color(red: 0.996, green: 0.910, blue: 0.910),             // #fee8e8
         amber: Color(red: 0.725, green: 0.451, blue: 0.000),               // #b97300
         amberSoft: Color(red: 0.996, green: 0.953, blue: 0.863),           // #fef3dc

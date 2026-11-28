@@ -817,6 +817,15 @@ static bool cf_dict_get_int64(CFDictionaryRef dict, CFStringRef key, int64_t *ou
     return CFNumberGetValue((CFNumberRef)val, kCFNumberSInt64Type, out_val);
 }
 
+static bool cf_dict_get_positive_int32(CFDictionaryRef dict, CFStringRef key, int32_t *out_val) {
+    int64_t v = 0;
+    if (!cf_dict_get_int64(dict, key, &v) || v <= 0 || v > INT32_MAX) {
+        return false;
+    }
+    *out_val = (int32_t)v;
+    return true;
+}
+
 static bool cf_dict_get_bool(CFDictionaryRef dict, CFStringRef key, bool *out_val) {
     if (!dict) return false;
     CFTypeRef val = CFDictionaryGetValue(dict, key);
@@ -1169,22 +1178,20 @@ int smc_read_telemetry(smc_handle_t handle, smc_telemetry_t *out) {
             CFDictionaryRef bdata_dict = (bdata_ref && CFGetTypeID(bdata_ref) == CFDictionaryGetTypeID())
                 ? (CFDictionaryRef)bdata_ref
                 : NULL;
-            int64_t cap_val = 0;
-            if ((cf_dict_get_int64(bdata_dict, CFSTR("DesignCapacity"), &cap_val) ||
-                 cf_dict_get_int64(props, CFSTR("DesignCapacity"), &cap_val)) && cap_val > 0) {
-                out->design_capacity_mah = (int32_t)cap_val;
+            int32_t cap_val = 0;
+            if (cf_dict_get_positive_int32(bdata_dict, CFSTR("DesignCapacity"), &cap_val) ||
+                cf_dict_get_positive_int32(props, CFSTR("DesignCapacity"), &cap_val)) {
+                out->design_capacity_mah = cap_val;
             }
-            cap_val = 0;
-            if ((cf_dict_get_int64(bdata_dict, CFSTR("NominalChargeCapacity"), &cap_val) ||
-                 cf_dict_get_int64(props, CFSTR("NominalChargeCapacity"), &cap_val)) && cap_val > 0) {
-                out->nominal_capacity_mah = (int32_t)cap_val;
+            if (cf_dict_get_positive_int32(bdata_dict, CFSTR("NominalChargeCapacity"), &cap_val) ||
+                cf_dict_get_positive_int32(props, CFSTR("NominalChargeCapacity"), &cap_val)) {
+                out->nominal_capacity_mah = cap_val;
             }
-            cap_val = 0;
-            if ((cf_dict_get_int64(bdata_dict, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
-                 cf_dict_get_int64(bdata_dict, CFSTR("FullChargeCapacity"), &cap_val) ||
-                 cf_dict_get_int64(props, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
-                 cf_dict_get_int64(props, CFSTR("FullChargeCapacity"), &cap_val)) && cap_val > 0) {
-                out->raw_max_capacity_mah = (int32_t)cap_val;
+            if (cf_dict_get_positive_int32(bdata_dict, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
+                cf_dict_get_positive_int32(bdata_dict, CFSTR("FullChargeCapacity"), &cap_val) ||
+                cf_dict_get_positive_int32(props, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
+                cf_dict_get_positive_int32(props, CFSTR("FullChargeCapacity"), &cap_val)) {
+                out->raw_max_capacity_mah = cap_val;
             }
 
             // Fallback AppleSmartBattery Temperature (0.01 °C on Apple Silicon) used ONLY if AppleSmartBatteryPack lacks it.
