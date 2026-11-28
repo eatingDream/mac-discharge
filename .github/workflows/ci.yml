@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Swift build, tests & invariants (macOS arm64)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Shell & Info.plist checks

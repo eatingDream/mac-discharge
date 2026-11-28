@@ -39,7 +39,8 @@ Global option: `--lang <auto|zh|en>` (or `MACDISCHARGE_LANG` env var). Exit code
 | `batteryWatts` / `adapterWatts` / `systemLoadWatts` | `Double` | Live signed battery flow, wall draw, and system load (`W`) |
 | `adapterRatedWatts` / `adapterVoltageMV` / `adapterCurrentMA` | `Int` | Negotiated PD contract ratings |
 | `minBatteryPercent` / `maxBatteryPercent` / `normalMaxBatteryPercent` | `Int` | Range bounds (`10..80`, `30..100`) and normal cap (`50..100`) |
-| `normalCeilingEnabled` / `normalCeilingActive` | `Bool` | Normal cap enabled flag & active cap state |
+| `normalCeilingEnabled` / `normalCeilingActive` / `controlOff` | `Bool` | Normal cap enabled flag, active cap state & explicit off flag |
+| `cycleTransition` | `String?` | In-mode cycling transition (`"hit_floor"` / `"hit_ceiling"`) |
 | `clamshellKeepAwake` / `sleepDisabledActive` / `sleepGuardHeldByUs` | `Bool` | Clamshell keep-awake preference, live `SleepDisabled`, and non-clobbering ownership |
 | `autoRestoredReason` | `String?` | `"low_battery_floor"`, `"cold_boot_low_margin"`, `"battery_unreadable"`, `"thermal_safety"`, `"sleep_guard_failed"`, `"external_sleep_restored"` |
 

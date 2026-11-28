@@ -575,7 +575,8 @@ private enum WatchdogTestCases {
         check(psV2.normalMaxBatteryPercent == 95 && !psV2.autoUpgradeEnabled && psV2.batteryTempC == 31.25, "v2 PowerStatus decodes batteryTempC and defaults autoUpgradeEnabled=false")
 
         // BuildVersion constants
-        check(BuildVersion.version == "2.0.0" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
+        check(BuildVersion.version == "2.0.1" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
+        check(!decoded.controlOff && decoded.cycleTransition == nil, "legacy PowerStatus defaults controlOff=false and cycleTransition=nil")
     }
 
     static func ipcFramingBufferedPostNewlineAndLimits() throws {
@@ -1516,6 +1517,72 @@ private enum WatchdogTestCases {
         check(rejectedSlip, "tarball containing ../ traversal must be rejected")
     }
 
+    static func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let rtStore = InMemoryRuntimeStateStore()
+        let cfg = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 95, normalMaxBatteryPercent: 95, clamshellKeepAwake: false))
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        hw.telemetry.batteryPercent = 50
+        hw.telemetry.chargeInhibitAvailable = false
+        ctrl.startup()
+
+        // 1. Fresh install with normalMax < 100 -> Charge Limit (.normalCeiling), charging on AC -> green flow
+        let stLimit = ctrl.status()
+        check(stLimit.displayControlMode == .normalCeiling && !stLimit.controlOff, "default startup enters normalCeiling")
+        check(stLimit.physicalPowerFlow == .chargingOrHoldingAC, "charging on AC is green flow")
+
+        // 2. Full 100% -> .full (controlOff == false, normalCeilingEnabled == false)
+        let stFull = try ctrl.setMode(.normal, overrideNormalCeilingEnabled: false)
+        check(stFull.displayControlMode == .full && !stFull.controlOff && !stFull.normalCeilingEnabled, "full-charge enters .full without controlOff")
+        check(stFull.physicalPowerFlow == .chargingOrHoldingAC, "full-charge on AC is green flow")
+
+        // 3. Off -> .off (controlOff == true) and persisted across restart
+        let stOff = try ctrl.setEnabled(false)
+        check(stOff.displayControlMode == .off && stOff.controlOff && !stOff.normalCeilingEnabled, "off sets controlOff=true and .off")
+        let ctrlRestart = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        ctrlRestart.startup()
+        check(ctrlRestart.status().displayControlMode == .off && ctrlRestart.status().controlOff, "controlOff persists across daemon restart")
+
+        // 4. Managed Range Cycle -> .managed + hit_floor & hit_ceiling transitions + physical power flow
+        let stDis = try ctrlRestart.setMode(.managed)
+        check(stDis.displayControlMode == .managed && !stDis.controlOff && stDis.cyclePhase == .discharging, "managed discharging enters .managed")
+        check(stDis.physicalPowerFlow == .dischargingOrBlocked && stDis.cycleTransition == nil, "discharging is red flow with nil cycleTransition")
+
+        // Hit 20% floor -> recharging + cycleTransition == "hit_floor" + green flow
+        hw.telemetry.batteryPercent = 20
+        check(ctrlRestart.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits 20% floor")
+        let stFloor = ctrlRestart.status()
+        check(stFloor.displayControlMode == .managed && stFloor.cyclePhase == .recharging, "remains in managed recharging leg")
+        check(stFloor.cycleTransition == "hit_floor" && stFloor.autoRestoredReason == "low_battery_floor", "records hit_floor transition")
+        check(stFloor.physicalPowerFlow == .chargingOrHoldingAC, "recharging on AC is green flow")
+
+        // Hit 95% ceiling -> discharging + cycleTransition == "hit_ceiling" + red flow
+        hw.telemetry.batteryPercent = 95
+        check(ctrlRestart.reconcileTick() == .cycledToDischarge(percent: 95), "hits 95% ceiling and cycles to discharge")
+        let stCeiling = ctrlRestart.status()
+        check(stCeiling.displayControlMode == .managed && stCeiling.cyclePhase == .discharging, "cycles to managed discharging leg")
+        check(stCeiling.cycleTransition == "hit_ceiling" && stCeiling.autoRestoredReason == nil, "records hit_ceiling and clears autoRestoredReason")
+        check(stCeiling.physicalPowerFlow == .dischargingOrBlocked, "discharging from ceiling is red flow")
+    }
+
     static func liveHardwareReadOnlyProbeIfEnabled() throws {
         guard ProcessInfo.processInfo.environment["MAC_DISCHARGE_LIVE_HW"] == "1" else {
             return
@@ -1530,8 +1597,61 @@ private enum WatchdogTestCases {
         if let tempC = t1.batteryTempC {
             check(tempC >= 10.0 && tempC <= 85.0, "live battery temperature in [10, 85] °C (\(tempC) °C)")
         }
+        if let design = t1.designCapacityMAh {
+            check(design > 0, "designCapacityMAh must be positive when present")
+        }
         check(!hasCJK(t1.adapterProtocol), "adapterProtocol must be pure ASCII (\(t1.adapterProtocol))")
         check(hw.currentBootUUID() != nil, "kern.bootsessionuuid must be readable")
+    }
+
+    static func batteryHealthCalculationAndCodableBackwardsCompat() throws {
+        let health = PowerStatus.computeBatteryHealth(
+            designCapacityMAh: 6075,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212
+        )
+        check(health.systemHealthPercent == 88, "systemHealthPercent rounds 5362/6075 to 88%")
+        check(health.rawHealthPercent == 85.8, "rawHealthPercent rounds 5212/6075 to 85.8%")
+
+        let missingDesign = PowerStatus.computeBatteryHealth(
+            designCapacityMAh: nil,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212
+        )
+        check(missingDesign.systemHealthPercent == nil && missingDesign.rawHealthPercent == nil, "missing design capacity yields nil health")
+
+        let telem = PowerTelemetry(
+            batteryPercent: 80,
+            designCapacityMAh: 6075,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212,
+            cycleCount: 340
+        )
+        let status = PowerStatus(
+            daemonRunning: true,
+            telemetry: telem,
+            config: AppConfig(),
+            sleepDisabledActive: false,
+            sleepGuardHeldByUs: false
+        )
+        check(status.systemHealthPercent == 88, "PowerStatus populates systemHealthPercent")
+        check(status.rawHealthPercent == 85.8, "PowerStatus populates rawHealthPercent")
+        check(status.cycleCount == 340, "PowerStatus populates cycleCount")
+
+        let encoded = try JSONEncoder().encode(status)
+        let decoded = try JSONDecoder().decode(PowerStatus.self, from: encoded)
+        check(decoded.designCapacityMAh == 6075, "round-trip designCapacityMAh")
+        check(decoded.nominalCapacityMAh == 5362, "round-trip nominalCapacityMAh")
+        check(decoded.rawMaxCapacityMAh == 5212, "round-trip rawMaxCapacityMAh")
+        check(decoded.cycleCount == 340, "round-trip cycleCount")
+        check(decoded.systemHealthPercent == 88, "round-trip systemHealthPercent")
+        check(decoded.rawHealthPercent == 85.8, "round-trip rawHealthPercent")
+
+        let legacyJSON = """
+        {"daemonRunning":true,"batteryPercent":75,"externalConnected":true,"isCharging":false}
+        """.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(PowerStatus.self, from: legacyJSON)
+        check(legacyDecoded.systemHealthPercent == nil && legacyDecoded.rawHealthPercent == nil, "legacy JSON decodes cleanly with nil health")
     }
 }
 
@@ -1557,6 +1677,8 @@ final class WatchdogTests: XCTestCase {
     func testReleaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
     func testReleaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
     func testReleaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
+    func testFourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
+    func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1582,6 +1704,8 @@ struct WatchdogTests {
     @Test func releaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
     @Test func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
     @Test func releaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
+    @Test func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
+    @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

@@ -391,7 +391,9 @@ final class MenuBarController: NSObject {
         if localKeyMonitor == nil {
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 if event.keyCode == 53, self?.panel?.isVisible == true {
-                    if self?.ui.showingSettings == true {
+                    if self?.ui.pendingConfirm != nil {
+                        self?.ui.clearPendingConfirm()
+                    } else if self?.ui.showingSettings == true {
                         self?.ui.toggleSettings(false)
                     } else {
                         self?.closePanel()
@@ -455,7 +457,7 @@ final class MenuBarController: NSObject {
                     attributes: [.font: font, .foregroundColor: NSColor.systemOrange]
                 )
             }
-            let offlineTip = L10n.t(lang, "MacDischarge：后台保护服务未运行", "MacDischarge: Daemon not running")
+            let offlineTip = L10n.t(lang, "MacDischarge：后台服务未运行", "MacDischarge: Daemon not running")
             if lastToolTip != offlineTip {
                 lastToolTip = offlineTip
                 button.toolTip = offlineTip
@@ -502,11 +504,11 @@ final class MenuBarController: NSObject {
         let plugSummary: String
         if pluggedIn {
             let proto = st.adapterProtocol.isEmpty
-                ? L10n.t(lang, "已插电源", "Plugged In")
+                ? L10n.t(lang, "已接电源", "Connected")
                 : L10n.adapterProtocol(st.adapterProtocol, lang: lang)
             plugSummary = st.adapterRatedWatts > 0 ? "\(proto)(\(st.adapterRatedWatts)W)" : proto
         } else {
-            plugSummary = L10n.t(lang, "未插电源", "Unplugged")
+            plugSummary = L10n.t(lang, "未接电源", "Unplugged")
         }
         let flowSummary: String
         if w < 0 {
@@ -516,9 +518,14 @@ final class MenuBarController: NSObject {
         } else {
             flowSummary = "0W"
         }
-        let modeSummary = st.controlMode == .managed
-            ? L10n.t(lang, "区间控制", "Range Control")
-            : L10n.t(lang, "正常充电", "Normal Charge")
+        let modeSummary: String = {
+            switch st.displayControlMode {
+            case .managed: return L10n.t(lang, "区间循环", "Range Cycle")
+            case .normalCeiling: return L10n.t(lang, "充电上限", "Charge Limit")
+            case .full: return L10n.t(lang, "充满 100%", "Full 100%")
+            case .off: return L10n.t(lang, "已停用", "Off")
+            }
+        }()
         let stateSummary = resolveStatusBadge(st, theme: theme, lang: lang).label
         let tip = "MacDischarge · \(modeSummary) · \(plugSummary) · \(stateSummary) · \(flowSummary)"
         if lastToolTip != tip {

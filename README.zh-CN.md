@@ -49,7 +49,7 @@
 
 | macOS 版本 | 芯片架构 | 适配状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **macOS 27（Golden Gate）** | Apple Silicon（`arm64`） | **已真机验证（`27.2.1`）** | 在 M1 Pro 真机上实测通过（`CHIE` 阻断外电、USB-C PD 握手遥测、macOS 27 统一菜单栏浮窗、`21/21` 项单测与 `MAC_DISCHARGE_LIVE_HW=1 ./scripts/test.sh` 全部通过）。在固件收紧 `CH0C`/`CH0B`/`CHTE` 的机型上，自动回退为 `CHIE` 区间循环 / 限充维持。 |
+| **macOS 27（Golden Gate）** | Apple Silicon（`arm64`） | **已真机验证（`27.2.1`）** | 在 M1 Pro 真机上实测通过（`CHIE` 阻断外电、USB-C PD 握手遥测、macOS 27 统一菜单栏浮窗、`22/22` 项单测与 `MAC_DISCHARGE_LIVE_HW=1 ./scripts/test.sh` 全部通过）。在固件收紧 `CH0C`/`CH0B`/`CHTE` 的机型上，自动回退为 `CHIE` 区间循环 / 限充维持。 |
 | **macOS 15（Sequoia）** | Apple Silicon（`arm64`） | **CI 验证 · API/ABI 兼容** | GitHub Actions（`macos-15`）持续编译与单元测试通过；AppleSMC 键集完全兼容。 |
 | **macOS 13（Ventura）– macOS 14（Sonoma）、macOS 26（Tahoe）** | Apple Silicon（`arm64`） | **API 与 AppleSMC ABI 兼容** | 最低部署目标为 `macOS 13.0`（`minos 13.0`），运行时自动探测旧版（`CH0I`/`CH0J`、`CH0B`/`CH0C`）与 Tahoe+（`CHIE`、4 字节 `CHTE`）控制键；macOS 14+ 启用 120Hz `CADisplayLink` 动效，macOS 13 自动回退 60Hz 定时器。*（上述版本尚未真机实测，欢迎提交反馈。）* |
 | **macOS 12（Monterey）及更早** | 全部 | **不支持** | 低于 `macOS 13.0` 部署目标（缺少 `NSHostingController.sizingOptions`），且系统已停止安全维护。 |

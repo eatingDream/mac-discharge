@@ -44,10 +44,10 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 settingRow(
                     id: "set-clamshell",
-                    title: prefs.t("合盖防休眠", "Keep Awake on Lid Close"),
+                    title: prefs.t("合盖保持唤醒", "Keep Awake Closed"),
                     hint: prefs.t(
-                        "插电阻断期间阻止合盖休眠，拔线或恢复充电后自动还原系统设置",
-                        "Prevents clamshell sleep while AC input is blocked, and restores system sleep automatically on unplug or restore"
+                        "阻断供电期间阻止合盖休眠，拔线或停用控电后自动恢复系统设置",
+                        "Prevents sleep on lid close while AC input is blocked; restores system sleep automatically on unplug or restore"
                     ),
                     isOn: vm.status?.clamshellKeepAwake ?? false,
                     disabled: vm.isBusy || vm.status == nil
@@ -57,9 +57,9 @@ struct SettingsView: View {
                 Rectangle().fill(theme.line2).frame(height: 1).padding(.horizontal, 10)
                 settingRow(
                     id: "set-launch-login",
-                    title: prefs.t("开机自启", "Launch at Login"),
+                    title: prefs.t("登录时启动", "Launch at Login"),
                     hint: prefs.t(
-                        "登录系统时自动运行顶部功率状态栏",
+                        "登录 macOS 时自动启动菜单栏电源状态面板",
                         "Automatically launch the menu bar power monitor when you log in"
                     ),
                     isOn: vm.launchAtLogin,
@@ -256,7 +256,7 @@ struct SettingsView: View {
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
-                    Text(prefs.t("版本更新", "Software Update"))
+                    Text(prefs.t("软件更新", "Software Update"))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(theme.fg)
                         .lineLimit(1)
@@ -291,7 +291,7 @@ struct SettingsView: View {
                     disabled: isCheckingOrInstalling,
                     action: { vm.installAvailableUpdate() }
                 ) {
-                    Text(prefs.t("一键升级…", "Upgrade…"))
+                    Text(prefs.t("立即升级…", "Upgrade…"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(theme.accent)
                         .padding(.horizontal, 9)
@@ -311,7 +311,7 @@ struct SettingsView: View {
                     action: { vm.checkForUpdates(userInitiated: true) }
                 ) {
                     Text(isCheckingOrInstalling
-                        ? prefs.t("处理中…", "Checking…")
+                        ? prefs.t("检查中…", "Checking…")
                         : prefs.t("检查更新", "Check"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(theme.fg2)

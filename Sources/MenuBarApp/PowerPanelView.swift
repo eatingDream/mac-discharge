@@ -5,86 +5,246 @@ struct StatusDisplayBadge {
     let label: String
     let color: Color
     let softBg: Color
+    let displayMode: DisplayControlMode
+    let isPulsing: Bool
+    let isOfflineOrPending: Bool
 }
 
 func resolveStatusBadge(_ status: PowerStatus?, theme: ThemePalette, lang: ResolvedLanguage) -> StatusDisplayBadge {
     guard let st = status else {
-        return StatusDisplayBadge(label: L10n.t(lang, "未连接", "Offline"), color: theme.amber, softBg: theme.amberSoft)
+        return StatusDisplayBadge(
+            label: L10n.t(lang, "未连接", "Offline"),
+            color: theme.amber,
+            softBg: theme.amberSoft,
+            displayMode: .off,
+            isPulsing: false,
+            isOfflineOrPending: true
+        )
     }
     if st.pendingRestore {
-        return StatusDisplayBadge(label: L10n.t(lang, "恢复中", "Restoring"), color: theme.amber, softBg: theme.amberSoft)
+        return StatusDisplayBadge(
+            label: L10n.t(lang, "恢复供电中", "Restoring AC"),
+            color: theme.amber,
+            softBg: theme.amberSoft,
+            displayMode: st.displayControlMode,
+            isPulsing: false,
+            isOfflineOrPending: true
+        )
     }
     if st.batteryPercent < 0 {
-        return StatusDisplayBadge(label: L10n.t(lang, "状态待确认", "Pending"), color: theme.amber, softBg: theme.amberSoft)
+        return StatusDisplayBadge(
+            label: L10n.t(lang, "电量待确认", "Battery Unknown"),
+            color: theme.amber,
+            softBg: theme.amberSoft,
+            displayMode: st.displayControlMode,
+            isPulsing: false,
+            isOfflineOrPending: true
+        )
     }
 
     let plugged = st.isPhysicallyPluggedInHint
+    let isChargingFlow = st.physicalPowerFlow == .chargingOrHoldingAC
+    let flowColor = isChargingFlow ? theme.green : theme.red
+    let flowSoftBg = isChargingFlow ? theme.greenSoft : theme.redSoft
+    let mode = st.displayControlMode
 
-    switch st.controlMode {
-    case .normal:
-        if st.normalCeilingActive {
-            if st.chargeInhibited {
-                return StatusDisplayBadge(label: L10n.t(lang, "已停充 · \(st.normalMaxBatteryPercent)%", "Holding \(st.normalMaxBatteryPercent)%"), color: theme.green, softBg: theme.greenSoft)
-            }
-            if st.adapterBlocked {
-                return StatusDisplayBadge(label: L10n.t(lang, "限充维持 \(st.normalMaxBatteryPercent)%", "Cap Hold \(st.normalMaxBatteryPercent)%"), color: theme.amber, softBg: theme.amberSoft)
-            }
-        }
+    switch mode {
+    case .off:
+        return StatusDisplayBadge(
+            label: L10n.t(lang, "已停用", "Off"),
+            color: theme.muted,
+            softBg: theme.pill,
+            displayMode: .off,
+            isPulsing: false,
+            isOfflineOrPending: false
+        )
+
+    case .full:
+        let label: String
         if plugged {
             if st.isCharging {
-                return StatusDisplayBadge(label: L10n.t(lang, "充电中", "Charging"), color: theme.green, softBg: theme.greenSoft)
+                label = L10n.t(lang, "充满 100% · 充电中", "Full 100% · Charging")
+            } else if st.batteryPercent >= 100 {
+                label = L10n.t(lang, "已充满 100%", "Full 100%")
+            } else {
+                label = L10n.t(lang, "充满 100% · 外电直通", "Full 100% · On AC")
             }
-            return StatusDisplayBadge(label: L10n.t(lang, "已插电", "Plugged In"), color: theme.fg2, softBg: theme.pill)
+        } else {
+            label = L10n.t(lang, "充满 100% · 电池供电", "Full 100% · On Battery")
         }
-        return StatusDisplayBadge(label: L10n.t(lang, "电池供电", "On Battery"), color: theme.fg2, softBg: theme.pill)
+        return StatusDisplayBadge(
+            label: label,
+            color: flowColor,
+            softBg: flowSoftBg,
+            displayMode: .full,
+            isPulsing: false,
+            isOfflineOrPending: false
+        )
+
+    case .normalCeiling:
+        let label: String
+        if st.normalCeilingActive {
+            if st.chargeInhibited {
+                label = L10n.t(lang, "外电直通 · \(st.normalMaxBatteryPercent)%", "AC Hold · \(st.normalMaxBatteryPercent)%")
+            } else if st.adapterBlocked {
+                label = L10n.t(lang, "限充维持 · \(st.normalMaxBatteryPercent)%", "Cap Hold · \(st.normalMaxBatteryPercent)%")
+            } else {
+                label = L10n.t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%", "Limit · \(st.normalMaxBatteryPercent)%")
+            }
+        } else if plugged {
+            label = st.isCharging
+                ? L10n.t(lang, "充至上限 \(st.normalMaxBatteryPercent)%", "Charging → \(st.normalMaxBatteryPercent)%")
+                : L10n.t(lang, "上限待命 · \(st.normalMaxBatteryPercent)%", "Limit · \(st.normalMaxBatteryPercent)%")
+        } else {
+            label = L10n.t(lang, "电池供电 · \(st.normalMaxBatteryPercent)%", "On Battery · \(st.normalMaxBatteryPercent)%")
+        }
+        return StatusDisplayBadge(
+            label: label,
+            color: flowColor,
+            softBg: flowSoftBg,
+            displayMode: .normalCeiling,
+            isPulsing: false,
+            isOfflineOrPending: false
+        )
 
     case .managed:
         switch st.cyclePhase {
         case .discharging:
+            let label: String
             if plugged {
-                if st.adapterBlocked {
-                    return StatusDisplayBadge(label: L10n.t(lang, "已阻断", "Blocking"), color: theme.red, softBg: theme.redSoft)
-                }
-                return StatusDisplayBadge(label: L10n.t(lang, "阻断待确认", "Verifying"), color: theme.amber, softBg: theme.amberSoft)
+                label = st.adapterBlocked
+                    ? L10n.t(lang, "放电中 → \(st.minBatteryPercent)%", "Discharging → \(st.minBatteryPercent)%")
+                    : L10n.t(lang, "阻断待确认", "Verifying Block")
+            } else {
+                label = L10n.t(lang, "未插电 · 放电中", "On Battery · Draining")
             }
-            return StatusDisplayBadge(label: L10n.t(lang, "未插电 · 阻断待命", "Unplugged · Standby"), color: theme.red, softBg: theme.redSoft)
+            return StatusDisplayBadge(
+                label: label,
+                color: flowColor,
+                softBg: flowSoftBg,
+                displayMode: .managed,
+                isPulsing: true,
+                isOfflineOrPending: false
+            )
 
         case .recharging:
+            let label: String
             if plugged {
-                if st.isCharging {
-                    return StatusDisplayBadge(label: L10n.t(lang, "回充中 → \(st.maxBatteryPercent)%", "Charging → \(st.maxBatteryPercent)%"), color: theme.accent, softBg: theme.accentSoft)
-                }
-                return StatusDisplayBadge(label: L10n.t(lang, "已插电 · 待充至 \(st.maxBatteryPercent)%", "Wait → \(st.maxBatteryPercent)%"), color: theme.accent, softBg: theme.accentSoft)
+                label = st.isCharging
+                    ? L10n.t(lang, "回充中 → \(st.maxBatteryPercent)%", "Recharging → \(st.maxBatteryPercent)%")
+                    : L10n.t(lang, "待回充 → \(st.maxBatteryPercent)%", "Waiting → \(st.maxBatteryPercent)%")
+            } else {
+                label = L10n.t(lang, "未插电 · 待充至 \(st.maxBatteryPercent)%", "Unplugged → \(st.maxBatteryPercent)%")
             }
-            return StatusDisplayBadge(label: L10n.t(lang, "未插电 · 待充至 \(st.maxBatteryPercent)%", "Unplugged → \(st.maxBatteryPercent)%"), color: theme.accent, softBg: theme.accentSoft)
+            return StatusDisplayBadge(
+                label: label,
+                color: flowColor,
+                softBg: flowSoftBg,
+                displayMode: .managed,
+                isPulsing: true,
+                isOfflineOrPending: false
+            )
 
         case .holding:
+            let label: String
             if st.maxBatteryPercent >= 100 {
                 if plugged {
-                    if st.batteryPercent >= 100 {
-                        return StatusDisplayBadge(label: L10n.t(lang, "已充满 100%", "Full 100%"), color: theme.green, softBg: theme.greenSoft)
-                    }
-                    return StatusDisplayBadge(label: L10n.t(lang, "已插电 · 目标 100%", "Plugged · 100%"), color: theme.green, softBg: theme.greenSoft)
+                    label = st.batteryPercent >= 100
+                        ? L10n.t(lang, "已充满 100%", "Full 100%")
+                        : L10n.t(lang, "外电直通 · 目标 100%", "On AC · 100%")
+                } else {
+                    label = L10n.t(lang, "电池供电 · 100%", "On Battery · 100%")
                 }
-                return StatusDisplayBadge(label: L10n.t(lang, "电池供电 · 目标 100%", "Battery · 100%"), color: theme.fg2, softBg: theme.pill)
+            } else if plugged {
+                label = st.chargeInhibited
+                    ? L10n.t(lang, "外电直通 · \(st.maxBatteryPercent)%", "AC Hold · \(st.maxBatteryPercent)%")
+                    : L10n.t(lang, "已达上限 · \(st.maxBatteryPercent)%", "At Limit · \(st.maxBatteryPercent)%")
             } else {
-                if plugged {
-                    if st.chargeInhibited {
-                        return StatusDisplayBadge(label: L10n.t(lang, "已停充 · \(st.maxBatteryPercent)%", "Holding \(st.maxBatteryPercent)%"), color: theme.green, softBg: theme.greenSoft)
-                    }
-                    return StatusDisplayBadge(label: L10n.t(lang, "目标 \(st.maxBatteryPercent)%", "Target \(st.maxBatteryPercent)%"), color: theme.green, softBg: theme.greenSoft)
-                }
-                return StatusDisplayBadge(label: L10n.t(lang, "电池供电 · 目标 \(st.maxBatteryPercent)%", "Battery · \(st.maxBatteryPercent)%"), color: theme.fg2, softBg: theme.pill)
+                label = L10n.t(lang, "电池供电 · \(st.maxBatteryPercent)%", "On Battery · \(st.maxBatteryPercent)%")
             }
+            return StatusDisplayBadge(
+                label: label,
+                color: flowColor,
+                softBg: flowSoftBg,
+                displayMode: .managed,
+                isPulsing: false,
+                isOfflineOrPending: false
+            )
 
         case .idle:
-            if plugged {
-                return st.isCharging
-                    ? StatusDisplayBadge(label: L10n.t(lang, "充电中", "Charging"), color: theme.green, softBg: theme.greenSoft)
-                    : StatusDisplayBadge(label: L10n.t(lang, "已插电", "Plugged In"), color: theme.fg2, softBg: theme.pill)
-            }
-            return StatusDisplayBadge(label: L10n.t(lang, "电池供电", "On Battery"), color: theme.fg2, softBg: theme.pill)
+            let label = plugged
+                ? (st.isCharging ? L10n.t(lang, "充电中", "Charging") : L10n.t(lang, "外电直通", "On AC"))
+                : L10n.t(lang, "电池供电", "On Battery")
+            return StatusDisplayBadge(
+                label: label,
+                color: flowColor,
+                softBg: flowSoftBg,
+                displayMode: .managed,
+                isPulsing: false,
+                isOfflineOrPending: false
+            )
         }
+    }
+}
+
+struct StatusDotIndicator: View {
+    let badge: StatusDisplayBadge
+    let isVisible: Bool
+    let theme: ThemePalette
+
+    var body: some View {
+        let reduceMotion = isReduceMotionEnabled
+        let shouldPulse = badge.isPulsing && isVisible && !reduceMotion && !badge.isOfflineOrPending
+
+        ZStack {
+            if badge.isOfflineOrPending {
+                Circle()
+                    .fill(badge.color)
+                    .frame(width: 6, height: 6)
+            } else {
+                switch badge.displayMode {
+                case .managed:
+                    if shouldPulse {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { ctx in
+                            let t = ctx.date.timeIntervalSinceReferenceDate
+                            let wave = 0.5 - 0.5 * cos(t * (2.0 * .pi / 1.8))
+                            ZStack {
+                                Circle()
+                                    .fill(badge.color.opacity(0.42 - 0.30 * wave))
+                                    .frame(width: 7.0 + 4.0 * wave, height: 7.0 + 4.0 * wave)
+                                Circle()
+                                    .fill(badge.color)
+                                    .frame(width: 6, height: 6)
+                                    .scaleEffect(1.0 + 0.14 * wave)
+                            }
+                        }
+                    } else {
+                        Circle()
+                            .fill(badge.color)
+                            .frame(width: 6, height: 6)
+                    }
+
+                case .normalCeiling:
+                    Circle()
+                        .stroke(badge.color, lineWidth: 1.2)
+                        .frame(width: 8.5, height: 8.5)
+                    Circle()
+                        .fill(badge.color)
+                        .frame(width: 3.5, height: 3.5)
+
+                case .full:
+                    Circle()
+                        .fill(badge.color)
+                        .frame(width: 6, height: 6)
+
+                case .off:
+                    Circle()
+                        .stroke(theme.muted, lineWidth: 1.3)
+                        .frame(width: 6.5, height: 6.5)
+                }
+            }
+        }
+        .frame(width: 11, height: 11)
     }
 }
 
@@ -201,6 +361,10 @@ struct InfoHintIcon: View {
                         .onHover { hovering in
                             let rect = geo.frame(in: .named("panelSpace"))
                             ui.setTooltip(id: id, text: text, anchor: rect, hovering: hovering)
+                        }
+                        .onTapGesture {
+                            let rect = geo.frame(in: .named("panelSpace"))
+                            ui.setTooltip(id: id, text: text, anchor: rect, hovering: !active)
                         }
                 }
             )
@@ -425,7 +589,7 @@ struct PowerPanelView: View {
                         .background(headerSymbolBg)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: headerSymbol)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.status?.controlMode)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.status?.displayControlMode)
 
                     Text("MacDischarge")
                         .font(.system(size: 13, weight: .semibold))
@@ -475,26 +639,45 @@ struct PowerPanelView: View {
         let badge = resolveStatusBadge(vm.status, theme: theme, lang: lang)
         let reduceMotion = isReduceMotionEnabled
         let badgeHelp: String = {
-            guard let st = vm.status, let reason = st.autoRestoredReason else { return "" }
+            guard let st = vm.status else { return "" }
+            if st.displayControlMode == .off {
+                return prefs.t("控电已停用 · 系统默认充电", "Control off · System default charging")
+            }
+            guard let reason = st.autoRestoredReason else {
+                if st.controlMode == .managed && st.cyclePhase == .discharging && st.cycleTransition == "hit_ceiling" {
+                    return prefs.t(
+                        "区间循环中 · 达到 \(st.maxBatteryPercent)% 上限，正在放电至 \(st.minBatteryPercent)%",
+                        "Cycling · Reached \(st.maxBatteryPercent)% ceiling, discharging to \(st.minBatteryPercent)%"
+                    )
+                }
+                return ""
+            }
             let pct = st.autoRestoredAtPercent ?? st.minBatteryPercent
             switch reason {
             case "low_battery_floor":
-                return st.controlMode == .managed && st.cyclePhase == .recharging
-                    ? prefs.t("已于 \(pct)% 触发保护，回充至 \(st.maxBatteryPercent)%", "Low-battery floor triggered at \(pct)%, recharging to \(st.maxBatteryPercent)%")
-                    : prefs.t("已于 \(pct)% 触发保护，已自动恢复充电", "Low-battery floor triggered at \(pct)%, charging restored")
+                if st.controlMode == .managed && st.cyclePhase == .recharging {
+                    if st.isPhysicallyPluggedInHint && st.isCharging {
+                        return prefs.t("区间循环中 · 触达 \(pct)% 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, recharging to \(st.maxBatteryPercent)%")
+                    }
+                    if st.isPhysicallyPluggedInHint {
+                        return prefs.t("区间循环中 · 触达 \(pct)% 下限，待回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, waiting to recharge to \(st.maxBatteryPercent)%")
+                    }
+                    return prefs.t("区间循环中 · 触达 \(pct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）", "Cycling · Hit \(pct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)")
+                }
+                return prefs.t("触达 \(pct)% 下限，已恢复充电", "Hit \(pct)% floor, charging restored")
             case "cold_boot_low_margin":
-                return prefs.t("重启电量接近下限，已保护性转入回充至 \(st.maxBatteryPercent)%", "Near floor after reboot, safely recharging to \(st.maxBatteryPercent)%")
+                return prefs.t("区间循环中 · 重启后接近下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Near floor after reboot, recharging to \(st.maxBatteryPercent)%")
             case "thermal_safety":
-                return prefs.t("过温保护已触发，已安全恢复供电", "Thermal safety cutoff triggered; charging restored")
+                return prefs.t("高温保护介入 · 已暂停放电并恢复供电", "Thermal guard active · Discharging paused")
             case "external_sleep_restored":
-                return prefs.t("外部恢复休眠设置，已安全恢复充电", "External tool restored system sleep; charging restored")
+                return prefs.t("外部恢复休眠设置 · 已暂停放电并恢复供电", "External tool restored system sleep · Discharging paused")
             default:
                 return ""
             }
         }()
 
         return HStack(spacing: 5) {
-            Circle().fill(badge.color).frame(width: 5.5, height: 5.5)
+            StatusDotIndicator(badge: badge, isVisible: vm.isPanelVisible, theme: theme)
             Text(badge.label)
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundColor(badge.color)
@@ -506,7 +689,7 @@ struct PowerPanelView: View {
         .clipShape(Capsule())
         .help(badgeHelp)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: badge.label)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.status?.controlMode)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.status?.displayControlMode)
     }
 
     private var monitorContent: some View {
@@ -514,6 +697,9 @@ struct PowerPanelView: View {
             if let st = vm.status {
                 kpiAndBatteryCard(st)
                 modeControlCard(st)
+                if let pending = ui.pendingConfirm, isPendingConfirmApplicable(pending, status: st) {
+                    inlineConfirmCard(pending)
+                }
                 livePowerChartCard(st)
 
                 if let notice = vm.inlineNotice {
@@ -523,6 +709,8 @@ struct PowerPanelView: View {
                     NoticeBannerView(notice: NoticeBanner(text: safeErr, tone: .error), theme: theme)
                 } else if let reason = st.autoRestoredReason, let banner = autoRestoreBanner(reason) {
                     NoticeBannerView(notice: banner, theme: theme)
+                } else if let cycleBanner = inModeCycleOrOffBanner(st) {
+                    NoticeBannerView(notice: cycleBanner, theme: theme)
                 }
             } else {
                 offlineCard
@@ -556,34 +744,37 @@ struct PowerPanelView: View {
         let battColor: Color = st.batteryWatts <= -0.05 ? theme.red
             : (st.batteryWatts >= 0.05 ? theme.green : theme.fg)
         let battStateSub = st.batteryWatts <= -0.05
-            ? prefs.t("电池放电", "Discharging")
-            : (st.batteryWatts >= 0.05 ? prefs.t("电池充电", "Charging") : prefs.t("电池静置", "Idle"))
+            ? prefs.t("正在放电", "Discharging")
+            : (st.batteryWatts >= 0.05 ? prefs.t("正在充电", "Charging") : prefs.t("静置", "Idle"))
         let battSub = st.batteryTempC.map { String(format: "%@ · %.1f°C", battStateSub, $0) } ?? battStateSub
 
         let plugged = st.isPhysicallyPluggedInHint
         let wallText = plugged ? String(format: "%.1fW", st.adapterWatts) : "0W"
         let wallSub = plugged
-            ? (st.adapterRatedWatts > 0 ? prefs.t("\(st.adapterRatedWatts)W 握手", "\(st.adapterRatedWatts)W Rated") : prefs.t("电源已插", "Plugged In"))
-            : prefs.t("未插电源", "Unplugged")
+            ? (st.adapterRatedWatts > 0 ? prefs.t("额定 \(st.adapterRatedWatts)W", "\(st.adapterRatedWatts)W Rated") : prefs.t("已接入", "Connected"))
+            : prefs.t("未接电源", "Unplugged")
 
         let loadText = String(format: "%.1fW", st.systemLoadWatts)
         let loadSub: String = {
-            if st.adapterBlocked { return st.controlMode == .normal ? prefs.t("限充维持", "Cap Hold") : prefs.t("阻断生效", "Blocking") }
+            if st.adapterBlocked { return st.controlMode == .normal ? prefs.t("限充维持", "Cap Hold") : prefs.t("外电已阻断", "AC Blocked") }
             if !plugged { return prefs.t("电池供电", "On Battery") }
-            if st.chargeInhibited { return prefs.t("直通停充", "Passthrough") }
-            return prefs.t("直通供电", "AC Direct")
+            if st.chargeInhibited { return prefs.t("外电直通", "Passthrough") }
+            return prefs.t("外电直供", "AC Direct")
         }()
 
         let protocolLabel = L10n.adapterProtocol(st.adapterProtocol, lang: lang)
         let handshakeSpec = formatHandshakeSpec(st)
+        let cardShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let displayMode = st.displayControlMode
 
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                kpiCell(title: prefs.t("电池功率", "Battery"), value: battText, valueColor: battColor, sub: battSub)
+                kpiCell(title: prefs.t("电池充放", "Battery Flow"), value: battText, valueColor: battColor, sub: battSub)
+                    .help(st.batteryTempC.map { String(format: prefs.t("电池温度 %.1f°C", "Battery Temp %.1f°C"), $0) } ?? "")
                 Rectangle().fill(theme.line2).frame(width: 1)
-                kpiCell(title: prefs.t("外接输入", "Adapter"), value: wallText, valueColor: theme.fg, sub: wallSub)
+                kpiCell(title: prefs.t("适配器输入", "Adapter Input"), value: wallText, valueColor: theme.fg, sub: wallSub)
                 Rectangle().fill(theme.line2).frame(width: 1)
-                kpiCell(title: prefs.t("整机功耗", "System"), value: loadText, valueColor: theme.fg, sub: loadSub)
+                kpiCell(title: prefs.t("整机负载", "System Load"), value: loadText, valueColor: theme.fg, sub: loadSub)
             }
             .frame(height: 68)
 
@@ -607,7 +798,7 @@ struct PowerPanelView: View {
                     Spacer(minLength: 4)
 
                     if !handshakeSpec.isEmpty {
-                        Text(prefs.t("握手 \(handshakeSpec)", "PD \(handshakeSpec)"))
+                        Text(prefs.t("协议 \(handshakeSpec)", "PD \(handshakeSpec)"))
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                             .foregroundColor(theme.fg2)
                             .lineLimit(1)
@@ -622,10 +813,89 @@ struct PowerPanelView: View {
             BatteryRangeBarView(status: st, vm: vm, ui: ui, rangeCtl: rangeCtl, prefs: prefs)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
+
+            if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
+                Rectangle().fill(theme.line2).frame(height: 1)
+                batteryHealthRow(st)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
         }
         .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(modeCardBorder(mode: displayMode, shape: cardShape))
+        .clipShape(cardShape)
+    }
+
+    private func batteryHealthRow(_ st: PowerStatus) -> some View {
+        let tipText = batteryHealthTooltip(st)
+        return HStack(spacing: 5) {
+            Text(prefs.t("电池健康", "Health"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(theme.muted)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                if let sys = st.systemHealthPercent {
+                    Text(prefs.t("系统 \(sys)%", "System \(sys)%"))
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(theme.fg)
+                }
+                if st.systemHealthPercent != nil && st.rawHealthPercent != nil {
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.faint)
+                }
+                if let raw = st.rawHealthPercent {
+                    Text(String(format: prefs.t("真实 %.1f%%", "True %.1f%%"), raw))
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(theme.fg2)
+                }
+                if let cycles = st.cycleCount {
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.faint)
+                    Text(prefs.t("\(cycles) 次", "\(cycles) cyc"))
+                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                        .foregroundColor(theme.muted)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+
+            InfoHintIcon(
+                id: "hint-battery-health",
+                text: tipText,
+                theme: theme,
+                ui: ui
+            )
+        }
+        .help(tipText)
+    }
+
+    private func batteryHealthTooltip(_ st: PowerStatus) -> String {
+        let design = st.designCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        let nominal = st.nominalCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        let raw = st.rawMaxCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        return prefs.t(
+            "系统健康度：标称满充容量 NominalChargeCapacity (\(nominal)) ÷ 设计容量 DesignCapacity (\(design))，与 macOS「系统设置 → 电池」口径一致（经系统平滑修正）。\n真实健康度：传感器实时满充容量 AppleRawMaxCapacity (\(raw)) ÷ 设计容量 (\(design))，随温度与充放校准小幅波动。\n注：数据仅供参考，最终健康度请以 Apple 官方检测为准。",
+            "System Health: NominalChargeCapacity (\(nominal)) ÷ DesignCapacity (\(design)), matching macOS Battery Settings (system-smoothed).\nTrue Health: Live BMS AppleRawMaxCapacity (\(raw)) ÷ DesignCapacity (\(design)); fluctuates slightly with temperature and calibration.\nFor reference only — official Apple diagnostics govern battery service."
+        )
+    }
+
+    @ViewBuilder
+    private func modeCardBorder(mode: DisplayControlMode, shape: RoundedRectangle) -> some View {
+        switch mode {
+        case .managed:
+            shape.stroke(theme.accent.opacity(theme.isDark ? 0.68 : 0.60), lineWidth: 1.5)
+        case .normalCeiling:
+            shape.stroke(theme.line, lineWidth: 1)
+        case .full:
+            shape.stroke(theme.line2, lineWidth: 1)
+        case .off:
+            shape.stroke(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .foregroundColor(theme.muted.opacity(theme.isDark ? 0.45 : 0.50))
+        }
     }
 
     private func kpiCell(title: String, value: String, valueColor: Color, sub: String) -> some View {
@@ -650,77 +920,75 @@ struct PowerPanelView: View {
     }
 
     private func modeControlCard(_ st: PowerStatus) -> some View {
-        let managedActive = st.controlMode == .managed
-        let normalActive = st.controlMode == .normal
+        let activeMode = st.displayControlMode
+        let isChargingFlow = st.physicalPowerFlow == .chargingOrHoldingAC
+        let flowFg = isChargingFlow ? theme.green : theme.red
+        let flowSoftBg = isChargingFlow ? theme.greenSoft : theme.redSoft
 
-        let (managedFg, managedSoftBg, managedIcon): (Color, Color, String) = {
-            switch st.cyclePhase {
-            case .discharging:
-                return (theme.red, theme.redSoft, "bolt.slash.fill")
-            case .recharging:
-                return (theme.accent, theme.accentSoft, "arrow.triangle.2.circlepath")
-            case .holding:
-                return (
-                    theme.green,
-                    theme.greenSoft,
-                    st.chargeInhibited ? "pause.circle.fill" : "checkmark.circle.fill"
-                )
-            case .idle:
-                return (theme.red, theme.redSoft, "bolt.slash.fill")
-            }
-        }()
+        let modes: [(mode: DisplayControlMode, id: String, title: String)] = [
+            (.managed, "mode-managed", prefs.t("区间循环", "Range Cycle")),
+            (.normalCeiling, "mode-normal-ceiling", prefs.t("充电上限", "Charge Limit")),
+            (.full, "mode-full", prefs.t("充满 100%", "Full 100%")),
+            (.off, "mode-off", prefs.t("已停用", "Off"))
+        ]
+        let selectedIndex = modes.firstIndex(where: { $0.mode == activeMode }) ?? 0
 
         let reduceMotion = isReduceMotionEnabled
         let slideAnim: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)
-        let activeFill = managedActive ? managedSoftBg : theme.greenSoft
-        let activeStroke = (managedActive ? managedFg : theme.green).opacity(theme.isDark ? 0.48 : 0.42)
+        let activeFill = (activeMode == .off) ? theme.pill : flowSoftBg
+        let activeFg = (activeMode == .off) ? theme.fg2 : flowFg
+        let activeStroke = (activeMode == .off ? theme.muted : flowFg).opacity(theme.isDark ? 0.48 : 0.42)
 
         return ZStack(alignment: .leading) {
             GeometryReader { geo in
-                let gap: CGFloat = 6
-                let segW = max(0, (geo.size.width - gap) / 2.0)
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                let gap: CGFloat = 4
+                let count = CGFloat(modes.count)
+                let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(activeFill)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .stroke(activeStroke, lineWidth: 1)
                     )
-                    .frame(width: segW, height: 32)
-                    .offset(x: managedActive ? 0 : (segW + gap))
-                    .animation(slideAnim, value: managedActive)
-                    .animation(slideAnim, value: st.cyclePhase)
+                    .frame(width: segW, height: 30)
+                    .offset(x: CGFloat(selectedIndex) * (segW + gap))
+                    .animation(slideAnim, value: selectedIndex)
+                    .animation(slideAnim, value: isChargingFlow)
             }
-            .frame(height: 32)
+            .frame(height: 30)
             .allowsHitTesting(false)
 
-            HStack(spacing: 6) {
-                modeButton(
-                    id: "mode-managed",
-                    title: prefs.t("区间控制", "Range Control"),
-                    icon: managedIcon,
-                    active: managedActive,
-                    fg: managedFg,
-                    disabled: vm.isBusy || !st.adapterControlAvailable,
-                    slideAnim: slideAnim
-                ) {
-                    if !managedActive { rangeCtl.cancelDrag() }
-                    vm.setMode(.managed)
-                }
-                modeButton(
-                    id: "mode-normal",
-                    title: prefs.t("正常充电", "Normal Charge"),
-                    icon: "bolt.fill",
-                    active: normalActive,
-                    fg: theme.green,
-                    disabled: vm.isBusy || !st.adapterControlAvailable,
-                    slideAnim: slideAnim
-                ) {
-                    if !normalActive { rangeCtl.cancelDrag() }
-                    vm.setMode(.normal)
+            HStack(spacing: 4) {
+                ForEach(modes, id: \.id) { item in
+                    let isActive = (item.mode == activeMode)
+                    let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
+                        || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
+                    modeButton(
+                        id: item.id,
+                        title: item.title,
+                        active: isActive,
+                        fg: activeFg,
+                        disabled: vm.isBusy || needsAdapter,
+                        slideAnim: slideAnim
+                    ) {
+                        if item.mode == .off && !isActive {
+                            rangeCtl.cancelDrag()
+                            if prefs.isConfirmDismissed(.off) {
+                                ui.clearPendingConfirm()
+                                vm.setDisplayMode(.off)
+                            } else {
+                                ui.requestConfirm(.off)
+                            }
+                        } else {
+                            if !isActive { rangeCtl.cancelDrag() }
+                            ui.clearPendingConfirm()
+                            vm.setDisplayMode(item.mode)
+                        }
+                    }
                 }
             }
         }
-        .padding(6)
+        .padding(5)
         .background(theme.card)
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -729,7 +997,6 @@ struct PowerPanelView: View {
     private func modeButton(
         id: String,
         title: String,
-        icon: String,
         active: Bool,
         fg: Color,
         disabled: Bool,
@@ -739,7 +1006,7 @@ struct PowerPanelView: View {
         SurfaceButton(
             id: id,
             ui: ui,
-            cornerRadius: 8,
+            cornerRadius: 7,
             normalFill: theme.hitGhost,
             hoverFill: active ? theme.hitGhost : theme.hoverTint,
             pressedFill: active ? theme.hitGhost : theme.pressedTint,
@@ -748,18 +1015,147 @@ struct PowerPanelView: View {
             disabled: disabled,
             action: action
         ) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundColor(active ? fg : theme.fg2)
-            .animation(slideAnim, value: active)
-            .frame(maxWidth: .infinity)
-            .frame(height: 32)
+            Text(title)
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.80)
+                .foregroundColor(active ? fg : theme.fg2)
+                .animation(slideAnim, value: active)
+                .padding(.horizontal, 3)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
         }
+    }
+
+    private func isPendingConfirmApplicable(_ action: HighImpactAction, status st: PowerStatus) -> Bool {
+        switch action {
+        case .dischargeNow:
+            return st.controlMode == .managed
+                && (st.cyclePhase == .recharging || st.cyclePhase == .holding)
+                && !st.pendingRestore
+                && st.batteryPercent > st.minBatteryPercent
+                && st.adapterControlAvailable
+        case .off:
+            return st.displayControlMode != .off || st.pendingRestore
+        }
+    }
+
+    private func inlineConfirmCard(_ action: HighImpactAction) -> some View {
+        let isDischarge = (action == .dischargeNow)
+        let accentColor = isDischarge ? theme.red : theme.amber
+        let accentSoft = isDischarge ? theme.redSoft : theme.amberSoft
+        let iconName = isDischarge ? "bolt.slash.circle.fill" : "exclamationmark.triangle.fill"
+        let promptText = isDischarge
+            ? prefs.t(
+                "即使连接电源也立即阻断充电、改用电池供电？（触达下限或高温保护时自动恢复供电）",
+                "Block AC and use battery now, even while plugged in? (Auto-restores at floor limit or thermal guard.)"
+            )
+            : prefs.t(
+                "停用控电并交还 macOS 系统默认充电至 100%？",
+                "Turn off power control and restore macOS default charging to 100%?"
+            )
+        let confirmLabel = isDischarge
+            ? prefs.t("立即放电", "Discharge Now")
+            : prefs.t("停用控电", "Turn Off")
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: iconName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accentColor)
+                    .padding(.top, 1)
+                Text(promptText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.fg)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                SurfaceButton(
+                    id: "confirm-dont-remind",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: theme.hitGhost,
+                    hoverFill: theme.hoverTint,
+                    border: Color.clear,
+                    action: {
+                        ui.dontAskAgainChecked.toggle()
+                    }
+                ) {
+                    HStack(spacing: 4) {
+                        Image(systemName: ui.dontAskAgainChecked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(ui.dontAskAgainChecked ? theme.accent : theme.muted)
+                        Text(prefs.t("不再提醒", "Don't ask again"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(theme.fg2)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 22)
+                }
+
+                Spacer(minLength: 4)
+
+                SurfaceButton(
+                    id: "confirm-cancel",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: theme.pill,
+                    hoverFill: theme.pillHover,
+                    border: theme.subtleBorder,
+                    hoverBorder: theme.subtleHoverBorder,
+                    action: {
+                        ui.clearPendingConfirm()
+                    }
+                ) {
+                    Text(prefs.t("取消", "Cancel"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.fg2)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                }
+
+                SurfaceButton(
+                    id: "confirm-proceed",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: accentSoft,
+                    hoverFill: accentSoft.opacity(0.85),
+                    border: accentColor.opacity(0.38),
+                    hoverBorder: accentColor.opacity(0.68),
+                    disabled: vm.isBusy,
+                    action: {
+                        if ui.dontAskAgainChecked {
+                            prefs.dismissConfirm(action)
+                        }
+                        ui.clearPendingConfirm()
+                        switch action {
+                        case .dischargeNow:
+                            vm.forceDischarge()
+                        case .off:
+                            vm.setDisplayMode(.off)
+                        }
+                    }
+                ) {
+                    Text(confirmLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(accentColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                }
+            }
+        }
+        .padding(10)
+        .background(theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(accentColor.opacity(theme.isDark ? 0.42 : 0.36), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func livePowerChartCard(_ st: PowerStatus) -> some View {
@@ -881,10 +1277,10 @@ struct PowerPanelView: View {
 
     private var offlineCard: some View {
         VStack(spacing: 9) {
-            Text(prefs.t("后台守护服务未运行", "Daemon Service Not Running"))
+            Text(prefs.t("后台服务未运行", "Daemon Not Running"))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(theme.amber)
-            Text(prefs.t("请执行 sudo ./scripts/install.sh 启动后台服务", "Run sudo ./scripts/install.sh to start the daemon"))
+            Text(prefs.t("请运行 sudo ./scripts/install.sh 启动后台服务", "Run sudo ./scripts/install.sh to start the daemon"))
                 .font(.system(size: 11))
                 .foregroundColor(theme.muted)
                 .multilineTextAlignment(.center)
@@ -897,8 +1293,8 @@ struct PowerPanelView: View {
     }
 
     private func floatingTooltipOverlay(_ tip: TooltipState) -> some View {
-        let boxWidth: CGFloat = 224
-        let placeBelow = tip.anchor.minY < 80
+        let boxWidth: CGFloat = 256
+        let placeBelow = tip.anchor.minY < 96
         let clampedCenterX = max(boxWidth / 2 + 10, min(panelWidth - boxWidth / 2 - 10, tip.anchor.midX))
         let leftX = clampedCenterX - boxWidth / 2
 
@@ -1043,35 +1439,92 @@ struct PowerPanelView: View {
         switch reason {
         case "battery_unreadable":
             return NoticeBanner(
-                text: prefs.t("电量读数异常，已安全恢复充电", "Battery reading unavailable; charging restored safely"),
+                text: prefs.t("电量读数异常 · 已安全恢复供电", "Battery reading unavailable · AC restored safely"),
                 tone: .error
             )
         case "thermal_safety":
             return NoticeBanner(
-                text: prefs.t("触发过温保护（电池 >= 45°C、传感器异常或合盖高热），需降至 41°C 以下方可重新放电", "Thermal safety cutoff active (battery >= 45°C, sensor fault, or clamshell serious thermal state); cools to <= 41°C to resume"),
+                text: prefs.t("高温保护介入 · 已暂停放电并恢复供电（降至 41°C 以下可恢复）", "Thermal guard active · Discharging paused (cools to <= 41°C to resume)"),
                 tone: .error
             )
         case "sleep_guard_failed":
             return NoticeBanner(
-                text: prefs.t("合盖防休眠失效，已安全恢复充电", "Clamshell sleep guard failed; charging restored safely"),
+                text: prefs.t("合盖保持唤醒失效 · 已暂停放电并恢复供电", "Keep Awake Closed failed · Discharging paused"),
                 tone: .error
             )
         case "external_sleep_restored":
             return NoticeBanner(
-                text: prefs.t("检测到外部恢复系统休眠设置，已安全恢复正常充电", "External tool restored system sleep settings; charging restored safely"),
+                text: prefs.t("外部恢复休眠设置 · 已暂停放电并恢复供电", "External tool restored system sleep · Discharging paused"),
                 tone: .warning
             )
         case "corrupt_runtime_state_safe_restore":
             return NoticeBanner(
-                text: prefs.t("运行状态文件损坏，已安全重置为正常充电", "Corrupt runtime state; safely reset to Normal Charge"),
+                text: prefs.t("运行状态文件损坏 · 已重置为系统默认充电", "Corrupt runtime state · Reset to default charging"),
                 tone: .warning
             )
         case "corrupt_handoff_safe_restore":
             return NoticeBanner(
-                text: prefs.t("交接状态文件损坏，已安全恢复正常充电", "Corrupt handoff state; charging restored safely"),
+                text: prefs.t("状态交接文件损坏 · 已安全恢复供电", "Corrupt handoff state · Charging restored safely"),
                 tone: .warning
             )
         default:
+            return nil
+        }
+    }
+
+    private func inModeCycleOrOffBanner(_ st: PowerStatus) -> NoticeBanner? {
+        if st.displayControlMode == .off {
+            return NoticeBanner(
+                text: prefs.t("控电已停用 · 系统默认充电", "Control off · System default charging"),
+                tone: .info
+            )
+        }
+        guard st.controlMode == .managed else { return nil }
+        switch st.cyclePhase {
+        case .recharging:
+            if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
+                let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
+                let text: String
+                if st.isPhysicallyPluggedInHint && st.isCharging {
+                    text = prefs.t(
+                        "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
+                        "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
+                    )
+                } else if st.isPhysicallyPluggedInHint {
+                    text = prefs.t(
+                        "区间循环中 · 触达 \(floorPct)% 下限，待回充至 \(st.maxBatteryPercent)%",
+                        "Cycling · Hit \(floorPct)% floor, waiting to recharge to \(st.maxBatteryPercent)%"
+                    )
+                } else {
+                    text = prefs.t(
+                        "区间循环中 · 触达 \(floorPct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）",
+                        "Cycling · Hit \(floorPct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)"
+                    )
+                }
+                return NoticeBanner(text: text, tone: .info)
+            }
+            if st.autoRestoredReason == "cold_boot_low_margin" {
+                return NoticeBanner(
+                    text: prefs.t(
+                        "区间循环中 · 重启后接近下限，正在回充至 \(st.maxBatteryPercent)%",
+                        "Cycling · Near floor after reboot, recharging to \(st.maxBatteryPercent)%"
+                    ),
+                    tone: .info
+                )
+            }
+            return nil
+        case .discharging:
+            if st.cycleTransition == "hit_ceiling" {
+                return NoticeBanner(
+                    text: prefs.t(
+                        "区间循环中 · 达到 \(st.maxBatteryPercent)% 上限，正在放电至 \(st.minBatteryPercent)%",
+                        "Cycling · Reached \(st.maxBatteryPercent)% ceiling, discharging to \(st.minBatteryPercent)%"
+                    ),
+                    tone: .info
+                )
+            }
+            return nil
+        case .holding, .idle:
             return nil
         }
     }
