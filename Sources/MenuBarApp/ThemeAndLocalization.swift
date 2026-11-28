@@ -226,7 +226,7 @@ struct ThemePalette {
         faint: Color(red: 0.537, green: 0.545, blue: 0.596),               // #898b98
         accent: Color(red: 0.310, green: 0.365, blue: 0.847),              // #4f5dd8
         accentSoft: Color(red: 0.914, green: 0.925, blue: 0.996),          // #e9ecfe
-        green: Color(red: 0.020, green: 0.588, blue: 0.412),               // #059669
+        green: Color(red: 0.016, green: 0.471, blue: 0.341),               // #047857 (>=4.5:1 on greenSoft)
         greenSoft: Color(red: 0.882, green: 0.976, blue: 0.941),           // #e1f9f0
         red: Color(red: 0.863, green: 0.149, blue: 0.149),                 // #dc2626
         redSoft: Color(red: 0.996, green: 0.910, blue: 0.910),             // #fee8e8

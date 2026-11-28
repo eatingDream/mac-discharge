@@ -1530,7 +1530,8 @@ private enum WatchdogTestCases {
             sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
             configStore: cfg,
             handoffStore: InMemoryHandoffStore(),
-            runtimeStateStore: rtStore
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
         )
         hw.telemetry.batteryPercent = 50
         hw.telemetry.chargeInhibitAvailable = false
@@ -1554,7 +1555,8 @@ private enum WatchdogTestCases {
             sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
             configStore: cfg,
             handoffStore: InMemoryHandoffStore(),
-            runtimeStateStore: rtStore
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
         )
         ctrlRestart.startup()
         check(ctrlRestart.status().displayControlMode == .off && ctrlRestart.status().controlOff, "controlOff persists across daemon restart")

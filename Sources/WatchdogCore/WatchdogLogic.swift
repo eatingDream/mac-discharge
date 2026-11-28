@@ -1876,6 +1876,7 @@ public final class DischargeController {
         handoffBootUUID = nil
         handoffUptimeDeadline = nil
         handoffStore.clear()
+        controlOff = false
 
         let effectiveEnabled = targetNormalEnabled && (config.normalMaxBatteryPercent < 100)
         let telem = hardware.readTelemetry()

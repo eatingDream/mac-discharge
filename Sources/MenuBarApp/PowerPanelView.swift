@@ -651,9 +651,16 @@ struct PowerPanelView: View {
             let pct = st.autoRestoredAtPercent ?? st.minBatteryPercent
             switch reason {
             case "low_battery_floor":
-                return st.controlMode == .managed && st.cyclePhase == .recharging
-                    ? prefs.t("区间循环中 · 触达 \(pct)% 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, recharging to \(st.maxBatteryPercent)%")
-                    : prefs.t("触达 \(pct)% 下限，已恢复充电", "Hit \(pct)% floor, charging restored")
+                if st.controlMode == .managed && st.cyclePhase == .recharging {
+                    if st.isPhysicallyPluggedInHint && st.isCharging {
+                        return prefs.t("区间循环中 · 触达 \(pct)% 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, recharging to \(st.maxBatteryPercent)%")
+                    }
+                    if st.isPhysicallyPluggedInHint {
+                        return prefs.t("区间循环中 · 触达 \(pct)% 下限，待回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, waiting to recharge to \(st.maxBatteryPercent)%")
+                    }
+                    return prefs.t("区间循环中 · 触达 \(pct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）", "Cycling · Hit \(pct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)")
+                }
+                return prefs.t("触达 \(pct)% 下限，已恢复充电", "Hit \(pct)% floor, charging restored")
             case "cold_boot_low_margin":
                 return prefs.t("区间循环中 · 重启后接近下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Near floor after reboot, recharging to \(st.maxBatteryPercent)%")
             case "thermal_safety":
@@ -883,7 +890,8 @@ struct PowerPanelView: View {
             HStack(spacing: 4) {
                 ForEach(modes, id: \.id) { item in
                     let isActive = (item.mode == activeMode)
-                    let needsAdapter = (item.mode == .managed || item.mode == .normalCeiling) && !st.adapterControlAvailable && !st.chargeInhibitAvailable
+                    let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
+                        || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
                     modeButton(
                         id: item.id,
                         title: item.title,
@@ -1263,13 +1271,24 @@ struct PowerPanelView: View {
         case .recharging:
             if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
                 let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
-                return NoticeBanner(
-                    text: prefs.t(
+                let text: String
+                if st.isPhysicallyPluggedInHint && st.isCharging {
+                    text = prefs.t(
                         "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
                         "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
-                    ),
-                    tone: .info
-                )
+                    )
+                } else if st.isPhysicallyPluggedInHint {
+                    text = prefs.t(
+                        "区间循环中 · 触达 \(floorPct)% 下限，待回充至 \(st.maxBatteryPercent)%",
+                        "Cycling · Hit \(floorPct)% floor, waiting to recharge to \(st.maxBatteryPercent)%"
+                    )
+                } else {
+                    text = prefs.t(
+                        "区间循环中 · 触达 \(floorPct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）",
+                        "Cycling · Hit \(floorPct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)"
+                    )
+                }
+                return NoticeBanner(text: text, tone: .info)
             }
             if st.autoRestoredReason == "cold_boot_low_margin" {
                 return NoticeBanner(

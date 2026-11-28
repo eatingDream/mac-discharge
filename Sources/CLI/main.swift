@@ -285,11 +285,25 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
             case .recharging:
                 if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
                     let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
-                    modeText = t(
-                        lang,
-                        "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
-                        "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
-                    )
+                    if pluggedIn && st.isCharging {
+                        modeText = t(
+                            lang,
+                            "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
+                            "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
+                        )
+                    } else if pluggedIn {
+                        modeText = t(
+                            lang,
+                            "区间循环中 · 触达 \(floorPct)% 下限，待回充至 \(st.maxBatteryPercent)%",
+                            "Cycling · Hit \(floorPct)% floor, waiting to recharge to \(st.maxBatteryPercent)%"
+                        )
+                    } else {
+                        modeText = t(
+                            lang,
+                            "区间循环中 · 触达 \(floorPct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）",
+                            "Cycling · Hit \(floorPct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)"
+                        )
+                    }
                 } else if pluggedIn {
                     modeText = st.isCharging
                         ? t(lang, "区间循环 · 正在回充至 \(st.maxBatteryPercent)%", "Range Cycle · Recharging to \(st.maxBatteryPercent)%")
@@ -453,7 +467,13 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
         switch reason {
         case "low_battery_floor":
             if st.controlMode == .managed {
-                print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, recharging to \(st.maxBatteryPercent)%"))")
+                if pluggedIn && st.isCharging {
+                    print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, recharging to \(st.maxBatteryPercent)%"))")
+                } else if pluggedIn {
+                    print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，待回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, waiting to recharge to \(st.maxBatteryPercent)%"))")
+                } else {
+                    print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）", "Cycling · Hit \(pct) floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)"))")
+                }
             } else {
                 print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "触达 \(pct) 下限，已恢复充电", "Hit \(pct) floor, charging restored"))")
             }
