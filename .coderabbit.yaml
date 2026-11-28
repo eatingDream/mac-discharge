@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  poem: false
+  collapse_walkthrough: true
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    ignore_title_keywords:
+      - "chore(main): release"
+  path_filters:
+    - "!CHANGELOG.md"
+    - "!.build/**"
+    - "!build/**"
+    - "!docs/images/**"
+    - "!assets/*.png"
+  path_instructions:
+    - path: "Sources/CSMCBridge/**/*.{c,h}"
+      instructions: |
+        - Check C memory safety, bounds checking, integer/endianness conversions, and deterministic IOKit/CoreFoundation resource cleanup (`IOObjectRelease`, `IOServiceClose`, `CFRelease`).
+        - Verify fail-closed safety on AppleSMC / `AppleSmartBatteryPack` / `IOPSNotification` / `IORegisterForSystemPower` errors so unreadable sensors never leave AC charging disabled or `SleepDisabled=1` orphaned.
+    - path: "Sources/IPCProtocol/**/*.swift"
+      instructions: |
+        - Enforce pure `Foundation` + `Darwin` dependencies (zero `IOKit` linkage), IPC v2 wire compatibility, root peer UID checks via `getpeereid`, and EN/ZH error-code formatting parity.
+    - path: "Sources/WatchdogCore/**/*.swift"
+      instructions: |
+        - Enforce fail-closed safety invariants: never leave AC blocked (`CHIE=0x00`) or `SleepDisabled=1` orphaned on unreadable battery %, invalid temperature sensors, thermal cutoff (`>= 45 °C` / `.critical` / clamshell `.serious`), or external sleep restoration.
+        - Verify `PeerAuthorizer` (`LOCAL_PEERTOKEN` + SHA-256 `CDHash` allowlist), `SleepGuard` non-clobbering restoration, and `IPCServer` boundary validation.
+    - path: "Sources/{Daemon,CLI,MenuBarApp}/**/*.swift"
+      instructions: |
+        - Enforce strict privilege decoupling: `Sources/CLI` (`mac-discharge`) and `Sources/MenuBarApp` (`MacDischarge`) must link `IPCProtocol` only and NEVER link `IOKit` or reference `smc_open`.
+        - Verify `Sources/Daemon` handles `SIGTERM`/`SIGINT`/`SIGHUP` gracefully and cleans up sleep/charging assertions before exit.
+    - path: "Tests/**/*.swift"
+      instructions: |
+        - Verify unit tests remain offline and deterministic by default; any read-only live hardware probe must remain gated behind `MAC_DISCHARGE_LIVE_HW=1`.
+    - path: "scripts/*.sh"
+      instructions: |
+        - Enforce POSIX / macOS Bash 3.2 compatibility under `set -euo pipefail` (guard empty array expansions against `set -u`), `bash -n` cleanliness, and zero leaked local paths, tokens, or emails.
+        - Verify `scripts/build.sh` preserves `-file-prefix-map` / `-ffile-prefix-map` path stripping and `otool -L` / `nm -u` privilege-decoupling checks.
