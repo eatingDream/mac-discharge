@@ -1,0 +1,1587 @@
+import Darwin
+import Dispatch
+import Foundation
+import IPCProtocol
+import WatchdogCore
+
+#if canImport(XCTest)
+import XCTest
+
+private func check(
+    _ condition: @autoclosure () -> Bool,
+    _ message: String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    XCTAssertTrue(condition(), message, file: file, line: line)
+}
+#elseif canImport(Testing)
+import Testing
+
+private func check(
+    _ condition: @autoclosure () -> Bool,
+    _ message: String = "",
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    #expect(condition(), Comment(rawValue: message), sourceLocation: sourceLocation)
+}
+#endif
+
+private func hasCJK(_ text: String) -> Bool {
+    for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (0x4E00...0x9FFF).contains(v)
+            || (0x3400...0x4DBF).contains(v)
+            || (0x3000...0x303F).contains(v)
+            || (0xFF00...0xFFEF).contains(v) {
+            return true
+        }
+    }
+    return false
+}
+
+// MARK: - Test Doubles
+
+private final class MockHardware: HardwarePowerBackend {
+    private let stateLock = NSLock()
+    var telemetry = PowerTelemetry(
+        smcAvailable: true,
+        adapterControlAvailable: true,
+        adapterKey: "CHIE",
+        adapterRawByte: 0x00,
+        adapterBlocked: false,
+        chargeInhibitAvailable: false,
+        chargeInhibited: false,
+        chargeInhibitKey: "",
+        batteryPercent: 75,
+        externalConnected: true,
+        rawExternalConnected: true,
+        acPresentFlag: true,
+        acPort: 1,
+        isCharging: true,
+        batteryWatts: 30.0,
+        adapterWatts: 45.0,
+        systemLoadWatts: 15.0,
+        adapterRatedWatts: 65,
+        batteryTempC: 28.5,
+        batteryTempValid: true,
+        batteryTempFault: false,
+        clamshellClosed: false
+    )
+    var bootUUID: String? = "BOOT-UUID-AAA"
+    var readCount: Int = 0
+    var writeHistory: [Bool] = []
+    var inhibitHistory: [Bool] = []
+    var failAllWrites = false
+    var failNextRestore = false
+    var failNextBlockAmbiguously = false
+    var silentReadbackMismatchOnRestore = false
+    var failNextInhibitClear = false
+
+    func readTelemetry() -> PowerTelemetry {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        readCount += 1
+        return telemetry
+    }
+
+    func currentBootUUID() -> String? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return bootUUID
+    }
+
+    func setAdapterBlocked(_ blocked: Bool) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if failAllWrites {
+            throw HardwarePowerError.privilegeRequired
+        }
+        if blocked && failNextBlockAmbiguously {
+            failNextBlockAmbiguously = false
+            telemetry.adapterBlocked = true
+            telemetry.adapterRawByte = 0x08
+            throw HardwarePowerError.smcReadbackMismatch(expectedBlocked: true)
+        }
+        if !blocked && failNextRestore {
+            failNextRestore = false
+            throw HardwarePowerError.smcReadbackMismatch(expectedBlocked: false)
+        }
+        writeHistory.append(blocked)
+        if !blocked && silentReadbackMismatchOnRestore {
+            silentReadbackMismatchOnRestore = false
+            return
+        }
+        telemetry.adapterBlocked = blocked
+        telemetry.adapterRawByte = blocked ? 0x08 : 0x00
+        telemetry.externalConnected = !blocked && telemetry.physicallyPluggedIn
+        telemetry.isCharging = !blocked && !telemetry.chargeInhibited && telemetry.physicallyPluggedIn
+        telemetry.adapterWatts = (blocked || !telemetry.physicallyPluggedIn) ? 0.0 : 45.0
+        telemetry.batteryWatts = (blocked || !telemetry.physicallyPluggedIn) ? -18.0 : 30.0
+    }
+
+    func setChargeInhibited(_ inhibited: Bool) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard telemetry.chargeInhibitAvailable else {
+            throw HardwarePowerError.chargeInhibitUnsupported
+        }
+        if !inhibited && failNextInhibitClear {
+            failNextInhibitClear = false
+            throw HardwarePowerError.smcChargeInhibitReadbackMismatch(expectedInhibited: false)
+        }
+        inhibitHistory.append(inhibited)
+        telemetry.chargeInhibited = inhibited
+        telemetry.isCharging = !inhibited && !telemetry.adapterBlocked && telemetry.physicallyPluggedIn
+    }
+}
+
+private final class MockSleepBackend: SleepSettingBackend {
+    private let lock = NSLock()
+    var sleepDisabled: Bool = false
+    var failRead = false
+    var failNextSet = false
+    var ignoreNextSet = false
+    var setDelaySeconds: TimeInterval = 0
+    var writeHistory: [Bool] = []
+
+    func readSleepDisabled() -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        if failRead { return nil }
+        return sleepDisabled
+    }
+
+    func setSleepDisabled(_ disabled: Bool) throws {
+        lock.lock()
+        let delay = setDelaySeconds
+        if failNextSet {
+            failNextSet = false
+            lock.unlock()
+            throw SleepGuardError.pmsetFailed(1, "simulated pmset failure")
+        }
+        if ignoreNextSet {
+            ignoreNextSet = false
+            lock.unlock()
+            return
+        }
+        writeHistory.append(disabled)
+        lock.unlock()
+
+        if delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+
+        lock.lock()
+        sleepDisabled = disabled
+        lock.unlock()
+    }
+}
+
+private final class InMemoryConfigStore: ConfigStoreProtocol {
+    var cfg: AppConfig
+    var failNextSave = false
+    init(_ cfg: AppConfig = AppConfig()) { self.cfg = cfg }
+    func load() -> AppConfig { return cfg }
+    func save(_ config: AppConfig) throws {
+        if failNextSave {
+            failNextSave = false
+            throw NSError(domain: "TestConfigStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "simulated save error"])
+        }
+        self.cfg = config
+    }
+}
+
+private final class InMemoryHandoffStore: HandoffStoreProtocol {
+    var stored: UpgradeHandoffState?
+    var corrupt = false
+    func write(_ state: UpgradeHandoffState) throws { stored = state; corrupt = false }
+    func consume() -> (state: UpgradeHandoffState?, hadCorruptFile: Bool) {
+        let out = (stored, corrupt)
+        stored = nil
+        corrupt = false
+        return out
+    }
+    func clear() { stored = nil; corrupt = false }
+}
+
+private final class MockReleaseTransport: ReleaseTransport {
+    var handlers: [(URL) -> Result<(Data, Int), Error>] = []
+    var fetchHandler: ((URL, [String: String], Int) throws -> (Data, Int))?
+    var downloadHandler: ((URL, URL, Int) throws -> Int)?
+
+    func fetchData(from url: URL, headers: [String: String], maxBytes: Int) throws -> (data: Data, statusCode: Int) {
+        if let h = fetchHandler {
+            return try h(url, headers, maxBytes)
+        }
+        throw ReleaseUpdaterError.transportFailed("unmocked fetchData for \(url.absoluteString)")
+    }
+
+    func downloadFile(from url: URL, to destinationURL: URL, maxBytes: Int) throws -> Int {
+        if let h = downloadHandler {
+            return try h(url, destinationURL, maxBytes)
+        }
+        throw ReleaseUpdaterError.transportFailed("unmocked downloadFile for \(url.absoluteString)")
+    }
+}
+
+// MARK: - Shared Verification Cases
+
+private enum WatchdogTestCases {
+    static func enableBlockingAndAutoReapply() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        ctrl.startup()
+        let st = try ctrl.setEnabled(true)
+        check(st.adapterBlocked && st.blockRequested && st.controlMode == .managed && st.cyclePhase == .discharging, "should block adapter")
+
+        hw.telemetry.adapterBlocked = false
+        hw.telemetry.adapterRawByte = 0x00
+        check(ctrl.reconcileTick() == .reappliedBlock, "should reapply block after replug/wake reset")
+        check(hw.telemetry.adapterBlocked == true, "hardware should be re-blocked")
+    }
+
+    static func lowBatteryFloorAndUnknownBatteryFailSafe() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 100, clamshellKeepAwake: false)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        _ = try ctrl.setEnabled(true)
+        hw.telemetry.batteryPercent = 20
+        check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "should restore at 20%")
+        check(!ctrl.status().adapterBlocked && !ctrl.status().blockRequested, "should stay restored")
+        check(ctrl.status().controlMode == .managed && ctrl.status().cyclePhase == .recharging && ctrl.status().chargeTargetActive && ctrl.status().ceilingMode == "full", "max=100 enters managed/recharging with derived chargeTargetActive")
+
+        hw.telemetry.batteryPercent = -1
+        var threwUnknown = false
+        do { _ = try ctrl.setEnabled(true) } catch ControllerError.batteryUnknown { threwUnknown = true }
+        check(threwUnknown, "must refuse enabling when battery is unknown")
+
+        hw.telemetry.batteryPercent = 60
+        _ = try ctrl.setEnabled(true)
+        hw.telemetry.batteryPercent = -1
+        check(ctrl.reconcileTick() == .autoRestoredUnknownBattery, "must auto-restore when battery becomes unknown")
+        check(!hw.telemetry.adapterBlocked && ctrl.status().cyclePhase == .recharging, "adapter must be restored")
+    }
+
+    static func clamshellFailedRestoreRetainsSleepGuard() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+
+        let sg = SleepGuard(backend: sb, snapshotPath: snap)
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        _ = try ctrl.setEnabled(true)
+        check(sg.isHeld && sg.ownsSleepDisabled && sb.sleepDisabled == true, "clamshell SleepGuard should be held while blocking")
+
+        hw.silentReadbackMismatchOnRestore = true
+        var threw = false
+        do { _ = try ctrl.setEnabled(false) } catch { threw = true }
+        check(threw, "off must report error on silent read-back mismatch")
+        check(ctrl.status().pendingRestore == true, "must enter pendingRestore on silent read-back mismatch")
+        check(sg.isHeld && sb.sleepDisabled == true, "SleepGuard MUST remain held while pendingRestore is true")
+
+        check(ctrl.reconcileTick() == .restoredPending, "tick must retry and confirm restore")
+        check(ctrl.status().pendingRestore == false && !hw.telemetry.adapterBlocked, "pendingRestore must clear")
+        check(!sg.isHeld && sb.sleepDisabled == false, "SleepGuard must release after AC restore confirmed")
+
+        _ = try ctrl.setEnabled(true)
+        hw.failNextRestore = true
+        hw.telemetry.batteryPercent = 20
+        _ = ctrl.reconcileTick()
+        check(ctrl.status().pendingRestore == true, "failed low-battery restore must enter pendingRestore")
+        check(sg.isHeld && sb.sleepDisabled == true, "SleepGuard MUST stay held until low-battery restore succeeds")
+        check(ctrl.reconcileTick() == .restoredPending, "retry tick restores AC")
+        check(!sg.isHeld && sb.sleepDisabled == false, "SleepGuard released after retry succeeds")
+    }
+
+    static func ambiguousBlockFailureAndStartupUnreadableAdapter() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        hw.failNextBlockAmbiguously = true
+        hw.failNextRestore = true
+        var threw = false
+        do { _ = try ctrl.setEnabled(true) } catch { threw = true }
+        check(threw, "ambiguous block must throw")
+        check(ctrl.status().pendingRestore == true, "ambiguous block failure must enter pendingRestore")
+        check(sb.sleepDisabled == true, "SleepGuard must remain held while pendingRestore")
+        check(ctrl.reconcileTick() == .restoredPending, "reconcile recovers ambiguous block")
+        check(!hw.telemetry.adapterBlocked && sb.sleepDisabled == false, "recovered cleanly")
+
+        hw.telemetry.adapterControlAvailable = false
+        hw.telemetry.adapterBlocked = true
+        let ctrl2 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        ctrl2.startup()
+        check(ctrl2.status().pendingRestore == true, "unreadable startup adapter state must enter pendingRestore")
+        hw.telemetry.adapterControlAvailable = true
+        check(ctrl2.reconcileTick() == .restoredPending, "reconcile clears pendingRestore once readable & unblocked")
+        check(!ctrl2.status().pendingRestore && !hw.telemetry.adapterBlocked, "startup recovery confirmed")
+    }
+
+    static func monotonicUpgradeHandoffLifecycle() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let handoff = InMemoryHandoffStore()
+        let rtStore = InMemoryRuntimeStateStore()
+        var fakeUptime: TimeInterval = 1000.0
+
+        let oldDaemon = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: rtStore,
+            uptimeProvider: { fakeUptime }
+        )
+        _ = try oldDaemon.setEnabled(true)
+        _ = try oldDaemon.prepareForUpgrade(ttlSeconds: 30)
+        oldDaemon.shutdown()
+        check(hw.telemetry.adapterBlocked == true, "armed upgrade shutdown must NOT flicker CHIE=0x00")
+
+        fakeUptime += 5.0
+        let newDaemon = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: rtStore,
+            uptimeProvider: { fakeUptime }
+        )
+        newDaemon.startup()
+        check(newDaemon.status().blockRequested == true && hw.telemetry.adapterBlocked == true, "valid handoff continues blocking")
+
+        _ = try newDaemon.prepareForUpgrade(ttlSeconds: 30)
+        _ = try newDaemon.setEnabled(false)
+        check(handoff.stored == nil && !hw.telemetry.adapterBlocked, "off must cancel armed handoff and restore AC")
+        newDaemon.shutdown()
+        let postOffDaemon = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: rtStore,
+            uptimeProvider: { fakeUptime }
+        )
+        postOffDaemon.startup()
+        check(!postOffDaemon.status().blockRequested && !hw.telemetry.adapterBlocked, "new daemon must NOT re-block after off cancelled handoff")
+
+        _ = try postOffDaemon.setEnabled(true)
+        _ = try postOffDaemon.prepareForUpgrade(ttlSeconds: 10)
+        var threwFrozen = false
+        do { _ = try postOffDaemon.updateConfig(minBatteryPercent: 25) } catch ControllerError.lifecycleFrozen { threwFrozen = true }
+        check(threwFrozen, "frozen during active handoff")
+
+        fakeUptime += 15.0
+        _ = postOffDaemon.reconcileTick()
+        let updatedAfterExpiry = try postOffDaemon.updateConfig(minBatteryPercent: 25)
+        check(updatedAfterExpiry.minBatteryPercent == 25, "expired handoff must auto-unfreeze in reconcileTick")
+
+        _ = try postOffDaemon.prepareForUpgrade(ttlSeconds: 10)
+        fakeUptime += 15.0
+        postOffDaemon.shutdown()
+        check(!hw.telemetry.adapterBlocked, "shutdown after expired handoff must restore AC")
+
+        let d4 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            uptimeProvider: { fakeUptime }
+        )
+        _ = try d4.setEnabled(true)
+        _ = try d4.prepareForUpgrade(ttlSeconds: 30)
+        d4.shutdown()
+        hw.bootUUID = "BOOT-UUID-BBB"
+        let rebootDaemon = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            uptimeProvider: { fakeUptime }
+        )
+        rebootDaemon.startup()
+        check(!rebootDaemon.status().blockRequested && !hw.telemetry.adapterBlocked, "cold reboot without runtime_state must restore normal charging")
+
+        hw.telemetry.adapterBlocked = true
+        handoff.corrupt = true
+        let corruptDaemon = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            uptimeProvider: { fakeUptime }
+        )
+        corruptDaemon.startup()
+        check(!hw.telemetry.adapterBlocked, "corrupt handoff must safely restore charging")
+    }
+
+    static func rangeValidationRollbackAndCeilingModes() throws {
+        // 10% minimum floor enforced
+        check(AppConfig.isValidRange(min: 10, max: 30), "10..30 valid")
+        check(AppConfig.isValidRange(min: 20, max: 80), "20..80 valid")
+        check(AppConfig.isValidRange(min: 20, max: 100), "20..100 valid")
+        check(!AppConfig.isValidRange(min: 9, max: 80), "min<10 invalid")
+        check(!AppConfig.isValidRange(min: 5, max: 25), "min=5 invalid under 10% safety floor")
+        check(!AppConfig.isValidRange(min: 81, max: 100), "min>80 invalid")
+        check(!AppConfig.isValidRange(min: 10, max: 29), "gap<20 invalid")
+        check(!AppConfig.isValidRange(min: 65, max: 80), "gap<20 invalid")
+
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let cfgStore = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 80, clamshellKeepAwake: false))
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfgStore,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+
+        let revBefore = ctrl.status().stateRev
+        cfgStore.failNextSave = true
+        var threwSave = false
+        do { _ = try ctrl.updateConfig(minBatteryPercent: 30, maxBatteryPercent: 85) } catch { threwSave = true }
+        check(threwSave, "save failure must propagate")
+        check(ctrl.status().minBatteryPercent == 20 && ctrl.status().maxBatteryPercent == 80, "memory config must remain unchanged on save error")
+        check(ctrl.status().stateRev == revBefore, "stateRev must not bump on failed save")
+
+        hw.telemetry.batteryPercent = 25
+        var threwFloor = false
+        do { _ = try ctrl.setEnabled(true, overrideMinPercent: 30) } catch ControllerError.batteryBelowFloor { threwFloor = true }
+        check(threwFloor, "batteryBelowFloor thrown")
+        check(ctrl.status().minBatteryPercent == 20 && cfgStore.cfg.minBatteryPercent == 20, "failed setEnabled must not persist override config")
+
+        // Passthrough ceiling (chargeInhibitAvailable = true)
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.batteryPercent = 50
+        let stOn = try ctrl.setEnabled(true)
+        check(stOn.ceilingMode == "passthrough", "ceilingMode should be passthrough when chargeInhibitAvailable & max<100")
+
+        hw.telemetry.batteryPercent = 20
+        check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits floor at 20%")
+        check(ctrl.status().chargeTargetActive == true && !hw.telemetry.adapterBlocked, "enters chargeTargetActive toward 80%")
+
+        hw.telemetry.batteryPercent = 60
+        check(ctrl.reconcileTick() == .chargingToCeiling && !hw.telemetry.chargeInhibited, "charging toward ceiling")
+
+        hw.telemetry.batteryPercent = 80
+        check(ctrl.reconcileTick() == .holdingCeilingPassthrough && hw.telemetry.chargeInhibited, "engages charge-inhibit at 80%")
+
+        hw.telemetry.batteryPercent = 78
+        check(ctrl.reconcileTick() == .holdingCeilingPassthrough && hw.telemetry.chargeInhibited && ctrl.status().cyclePhase == .holding, "hysteresis holds inhibit above max-3")
+
+        hw.telemetry.batteryPercent = 77
+        check(ctrl.reconcileTick() == .resumedCeilingCharge && !hw.telemetry.chargeInhibited, "releases inhibit at <= max-3")
+
+        hw.telemetry.batteryPercent = 80
+        _ = ctrl.reconcileTick()
+        check(hw.telemetry.chargeInhibited == true, "re-engages inhibit at 80%")
+
+        let stOff = try ctrl.setEnabled(false)
+        check(!stOff.chargeTargetActive && !stOff.chargeInhibited && !stOff.blockRequested, "off cancels ceiling target & charge-inhibit")
+
+        // Cycle ceiling (chargeInhibitAvailable = false)
+        hw.telemetry.chargeInhibitAvailable = false
+        hw.telemetry.chargeInhibitKey = ""
+        hw.telemetry.batteryPercent = 50
+        let stCycle = try ctrl.setEnabled(true)
+        check(stCycle.ceilingMode == "cycle", "ceilingMode should be cycle when chargeInhibitAvailable == false")
+
+        hw.telemetry.batteryPercent = 20
+        check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits floor at 20%")
+        hw.telemetry.batteryPercent = 80
+        check(ctrl.reconcileTick() == .cycledToDischarge(percent: 80), "hits 80% -> auto cycles back to CHIE discharge")
+        check(ctrl.status().blockRequested == true && !ctrl.status().chargeTargetActive && hw.telemetry.adapterBlocked, "back to blocking smoothly")
+    }
+
+    static func legacyFloorClampingAndWireCompatibility() throws {
+        // Default AppConfig uses 20% floor
+        check(AppConfig().minBatteryPercent == 20 && AppConfig().maxBatteryPercent == 95 && AppConfig().normalMaxBatteryPercent == 95, "default AppConfig uses 20/95/95")
+
+        // Legacy < 10% persisted configs safely clamp to 10%
+        let legacyZero = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"minBatteryPercent":0,"clamshellKeepAwake":true}"#.utf8))
+        check(legacyZero.minBatteryPercent == 10 && legacyZero.maxBatteryPercent == 95 && legacyZero.clamshellKeepAwake && legacyZero.isValid, "legacy min=0 clamped to 10%")
+
+        let legacyFive = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"minBatteryPercent":5,"maxBatteryPercent":25}"#.utf8))
+        check(legacyFive.minBatteryPercent == 10 && legacyFive.maxBatteryPercent == 30 && legacyFive.isValid, "legacy [5,25] clamped safely to [10,30]")
+
+        let legacyEight = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"minBatteryPercent":8,"maxBatteryPercent":80}"#.utf8))
+        check(legacyEight.minBatteryPercent == 10 && legacyEight.maxBatteryPercent == 80 && legacyEight.isValid, "legacy [8,80] clamped safely to [10,80]")
+
+        // DaemonHandshake 4-field wire compatibility
+        let hs4JSON = Data(#"{"apiVersion":2,"daemonBuildId":"b1","daemonSourceHash":"h1","instanceId":"i1"}"#.utf8)
+        let hs4 = try JSONDecoder().decode(DaemonHandshake.self, from: hs4JSON)
+        check(hs4.apiVersion == 2 && hs4.daemonBuildId == "b1" && hs4.daemonSourceHash == "h1" && hs4.instanceId == "i1" && hs4.keepAlive == nil, "4-field DaemonHandshake decodes cleanly")
+
+        // PowerStatus backwards-compatible decode (autoUpgradeEnabled defaults false when omitted, batteryTempC optional)
+        let legacyJSON = """
+        {"adapterBlocked":true,"adapterControlAvailable":true,"adapterKey":"CHIE","adapterRatedWatts":65,"adapterRawByte":8,"adapterWatts":0,"batteryPercent":85,"batteryWatts":-20,"blockRequested":true,"clamshellKeepAwake":false,"daemonRunning":true,"externalConnected":false,"isCharging":false,"minBatteryPercent":20,"rawExternalConnected":false,"acPort":1,"sleepDisabledActive":false,"sleepGuardHeldByUs":false,"systemLoadWatts":20,"timeRemainingMinutes":120,"timestampISO":"2026-11-27T00:00:00Z"}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(PowerStatus.self, from: legacyJSON)
+        check(decoded.apiVersion == 1 && decoded.isPhysicallyPluggedInHint && decoded.maxBatteryPercent == 100 && !decoded.autoUpgradeEnabled && decoded.batteryTempC == nil, "v2 decoder handles legacy v1 PowerStatus JSON")
+
+        let v2TempJSON = Data(#"{"apiVersion":2,"batteryPercent":80,"batteryTempC":31.25}"#.utf8)
+        let psV2 = try JSONDecoder().decode(PowerStatus.self, from: v2TempJSON)
+        check(psV2.normalMaxBatteryPercent == 95 && !psV2.autoUpgradeEnabled && psV2.batteryTempC == 31.25, "v2 PowerStatus decodes batteryTempC and defaults autoUpgradeEnabled=false")
+
+        // BuildVersion constants
+        check(BuildVersion.version == "2.0.0" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
+    }
+
+    static func ipcFramingBufferedPostNewlineAndLimits() throws {
+        func makePair() -> (Int32, Int32) {
+            var fds: [Int32] = [-1, -1]
+            let rc = socketpair(AF_UNIX, SOCK_STREAM, 0, &fds)
+            precondition(rc == 0)
+            var noSigPipe: Int32 = 1
+            setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            return (fds[0], fds[1])
+        }
+
+        // 3-prep: ensure oversized writer sees SO_NOSIGPIPE cleanly without racing close
+        // 1. Two pipelined frames in a single write preserve post-'\n' bytes for the second read!
+        do {
+            let (rfd, wfd) = makePair()
+            defer { Darwin.close(rfd) }
+            let msg = Data("{\"command\":\"hello\"}\n{\"command\":\"status\"}\n".utf8)
+            _ = ipcWriteAllFD(wfd, data: msg)
+            Darwin.close(wfd)
+            var remainder = Data()
+            let f1 = ipcReadLineBuffered(rfd, remainder: &remainder, maxBytes: 65536, timeoutSec: 1.0)
+            let f2 = ipcReadLineBuffered(rfd, remainder: &remainder, maxBytes: 65536, timeoutSec: 1.0)
+            check(f1 == Data("{\"command\":\"hello\"}".utf8), "first pipelined frame extracted")
+            check(f2 == Data("{\"command\":\"status\"}".utf8), "second pipelined frame preserved in remainder buffer")
+        }
+
+        // 2. EOF without '\n' is strictly rejected
+        do {
+            let (rfd, wfd) = makePair()
+            defer { Darwin.close(rfd) }
+            _ = ipcWriteAllFD(wfd, data: Data("{\"command\":\"ping\"}".utf8))
+            Darwin.close(wfd)
+            check(ipcReadLineFD(rfd, maxBytes: 65536, timeoutSec: 1.0) == nil, "EOF without newline must be rejected")
+        }
+
+        // 3. Oversized payload >= 65536 bytes without '\n' is strictly rejected
+        do {
+            let (rfd, wfd) = makePair()
+            let writerDone = DispatchSemaphore(value: 0)
+            let big = Data(repeating: 0x41, count: 65536)
+            DispatchQueue.global().async {
+                _ = ipcWriteAllFD(wfd, data: big)
+                writerDone.signal()
+            }
+            check(ipcReadLineFD(rfd, maxBytes: 65536, timeoutSec: 1.0) == nil, "payload >= 65536 bytes without newline must be rejected")
+            Darwin.close(rfd)
+            _ = writerDone.wait(timeout: .now() + 1.0)
+            Darwin.close(wfd)
+        }
+
+        // 4. Slow drip exceeding total deadline times out cleanly
+        do {
+            let (rfd, wfd) = makePair()
+            defer { Darwin.close(rfd); Darwin.close(wfd) }
+            let start = ProcessInfo.processInfo.systemUptime
+            let out = ipcReadLineFD(rfd, maxBytes: 65536, timeoutSec: 0.12)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            check(out == nil && elapsed >= 0.08 && elapsed < 1.0, "deadline timeout must return nil promptly")
+        }
+    }
+
+    static func coldBootLowMarginAndHoldingRecovery() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let cfg = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 90, clamshellKeepAwake: true))
+
+        // 1. Cold boot at batt == min + 2 (22%) shifts to recharging AND records "cold_boot_low_margin"
+        let rt1 = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging))
+        hw.telemetry.batteryPercent = 22
+        hw.telemetry.adapterBlocked = false
+        let c1 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt1
+        )
+        c1.startup()
+        check(c1.status().controlMode == .managed && c1.status().cyclePhase == .recharging, "cold boot <= min+2 must shift to managed/recharging")
+        check(c1.status().autoRestoredReason == "cold_boot_low_margin" && c1.status().autoRestoredAtPercent == 22, "cold boot low margin records cold_boot_low_margin")
+        check(!hw.telemetry.adapterBlocked && !sb.sleepDisabled, "CHIE=0x00 and SleepGuard released")
+
+        // Cold boot at batt <= min (19%) records "low_battery_floor"
+        let rtFloor = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging))
+        hw.telemetry.batteryPercent = 19
+        let cFloor = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtFloor
+        )
+        cFloor.startup()
+        check(cFloor.status().autoRestoredReason == "low_battery_floor" && cFloor.status().autoRestoredAtPercent == 19, "cold boot <= min records low_battery_floor")
+
+        // 2. Cold boot at batt == min + 3 (23%) resumes blocking + SleepGuard
+        let rt2 = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging))
+        hw.telemetry.batteryPercent = 23
+        let c2 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt2
+        )
+        c2.startup()
+        check(c2.status().controlMode == .managed && c2.status().cyclePhase == .discharging && hw.telemetry.adapterBlocked && sb.sleepDisabled, "cold boot > min+2 resumes discharging")
+        _ = try c2.setMode(.normal)
+
+        // 3. Holding hysteresis on cold boot
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.chargeInhibited = false
+        hw.telemetry.batteryPercent = 89
+        let rt4 = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .holding))
+        let c4 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt4
+        )
+        c4.startup()
+        check(c4.status().cyclePhase == .holding && hw.telemetry.chargeInhibited, "cold boot holding at 89% restores chargeInhibited=true")
+
+        hw.telemetry.batteryPercent = 87
+        let rt5 = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .holding))
+        let c5 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt5
+        )
+        c5.startup()
+        check(c5.status().cyclePhase == .recharging && !hw.telemetry.chargeInhibited, "cold boot holding at <= max-3 shifts to recharging")
+    }
+
+    static func persistedPendingRestoreAndShutdownSemantics() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.adapterBlocked = true
+        hw.telemetry.adapterRawByte = 0x08
+        hw.telemetry.chargeInhibited = true
+        let sg = SleepGuard(backend: sb, snapshotPath: snap)
+        try sg.acquire()
+
+        let handoff = InMemoryHandoffStore()
+        try handoff.write(UpgradeHandoffState(bootUUID: "BOOT-UUID-AAA", blockRequested: true, uptimeDeadline: 5000.0, controlMode: .managed, cyclePhase: .discharging))
+        let rt = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging, pendingRestore: true))
+
+        hw.failNextRestore = true
+        hw.failNextInhibitClear = true
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg,
+            configStore: InMemoryConfigStore(),
+            handoffStore: handoff,
+            runtimeStateStore: rt,
+            uptimeProvider: { 1000.0 }
+        )
+        ctrl.startup()
+        check(ctrl.status().pendingRestore && ctrl.status().cyclePhase == .recharging, "persisted pendingRestore ignores handoff and targets recharging")
+
+        var rejOn = false, rejMode = false, rejForce = false
+        do { _ = try ctrl.setEnabled(true) } catch ControllerError.pendingRestoreInProgress { rejOn = true }
+        do { _ = try ctrl.setMode(.managed) } catch ControllerError.pendingRestoreInProgress { rejMode = true }
+        do { _ = try ctrl.forceDischarge() } catch ControllerError.pendingRestoreInProgress { rejForce = true }
+        check(rejOn && rejMode && rejForce, "all enable/managed/forceDischarge commands rejected while pendingRestore")
+
+        sb.failRead = true
+        _ = ctrl.reconcileTick()
+        check(!hw.telemetry.adapterBlocked && ctrl.status().pendingRestore, "pendingRestore stays true while chargeInhibit & SleepGuard unconfirmed")
+        _ = ctrl.reconcileTick()
+        check(!hw.telemetry.chargeInhibited && ctrl.status().pendingRestore, "pendingRestore stays true while SleepGuard release unconfirmed")
+        sb.failRead = false
+        check(ctrl.reconcileTick() == .restoredPending && !ctrl.status().pendingRestore && !sb.sleepDisabled, "pendingRestore clears only after all 3 verify")
+
+        // Corrupt runtime_state resets safely
+        for badStore in [
+            InMemoryRuntimeStateStore(corrupt: true),
+            InMemoryRuntimeStateStore(stored: RuntimeState(version: 99, controlMode: .managed, cyclePhase: .discharging)),
+            InMemoryRuntimeStateStore(stored: RuntimeState(version: 1, controlMode: .normal, cyclePhase: .discharging))
+        ] {
+            hw.telemetry.adapterBlocked = true
+            let cBad = DischargeController(
+                hardware: hw,
+                sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+                configStore: InMemoryConfigStore(),
+                handoffStore: InMemoryHandoffStore(),
+                runtimeStateStore: badStore
+            )
+            cBad.startup()
+            check(cBad.status().controlMode == .normal && cBad.status().cyclePhase == .idle && !hw.telemetry.adapterBlocked, "corrupt state resets to normal/idle")
+        }
+
+        // Ordinary shutdown vs restoreAndStop
+        let rtClean = InMemoryRuntimeStateStore()
+        let d1 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtClean
+        )
+        _ = try d1.setEnabled(true)
+        d1.shutdown()
+        check(!hw.telemetry.adapterBlocked && !sb.sleepDisabled && rtClean.stored?.controlMode == .managed && rtClean.stored?.cyclePhase == .discharging, "ordinary shutdown restores hardware while preserving managed/discharging")
+
+        let d2 = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtClean
+        )
+        let stStop = try d2.restoreAndStop()
+        check(stStop.controlMode == .normal && !stStop.normalCeilingEnabled && !hw.telemetry.adapterBlocked && rtClean.stored?.normalCeilingEnabled == false, "restoreAndStop clears ceiling & restores hardware")
+    }
+
+    static func updateConfigImmediateReconcileAndOptimisticConcurrency() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 95, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            instanceId: "inst-cfg-1"
+        )
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.batteryPercent = 30
+        _ = try ctrl.setMode(.managed)
+
+        let validRev = ctrl.status().stateRev
+
+        // Optimistic concurrency on set_config / updateConfig
+        var threwInst = false
+        do {
+            _ = try ctrl.updateConfig(minBatteryPercent: 25, expectedInstanceId: "wrong-inst", expectedStateRev: validRev)
+        } catch ControllerError.instanceMismatch {
+            threwInst = true
+        }
+        check(threwInst, "updateConfig must reject mismatched expectedInstanceId")
+
+        var threwStale = false
+        do {
+            _ = try ctrl.updateConfig(minBatteryPercent: 25, expectedInstanceId: "inst-cfg-1", expectedStateRev: validRev + 42)
+        } catch ControllerError.staleStateRevision {
+            threwStale = true
+        }
+        check(threwStale, "updateConfig must reject stale expectedStateRev")
+
+        // Matching instanceId + stateRev succeeds and immediately reconciles phase
+        let st1 = try ctrl.updateConfig(
+            minBatteryPercent: 35,
+            expectedInstanceId: "inst-cfg-1",
+            expectedStateRev: validRev
+        )
+        check(st1.cyclePhase == .recharging && !hw.telemetry.adapterBlocked && !sb.sleepDisabled, "raising min >= batt immediately switches to recharging and restores AC")
+
+        hw.telemetry.batteryPercent = 88
+        let st2 = try ctrl.updateConfig(maxBatteryPercent: 85)
+        check(st2.cyclePhase == .holding && hw.telemetry.chargeInhibited && st2.autoRestoredReason == nil, "lowering max <= batt immediately engages holding")
+
+        hw.telemetry.batteryPercent = 85
+        let st3 = try ctrl.updateConfig(maxBatteryPercent: 87)
+        check(st3.cyclePhase == .recharging && !hw.telemetry.chargeInhibited, "raising max > batt while holding immediately clears inhibit")
+    }
+
+    static func normalModeCeilingAndZeroBlipHandoff() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        var fakeUptime: TimeInterval = 1000.0
+        hw.telemetry.chargeInhibitAvailable = false
+        hw.telemetry.batteryPercent = 95
+
+        let sg = SleepGuard(backend: sb, snapshotPath: snap)
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 15, maxBatteryPercent: 95, normalMaxBatteryPercent: 95, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            uptimeProvider: { fakeUptime }
+        )
+        ctrl.startup()
+        check(ctrl.status().controlMode == .normal && ctrl.status().normalCeilingActive && hw.telemetry.adapterBlocked && sb.sleepDisabled, "normal ceiling active with CHIE=0x08 at 95%")
+
+        // Zero-blip handoff normal <-> managed
+        let writesBeforeToManaged = hw.writeHistory.count
+        let stManaged = try ctrl.setMode(.managed)
+        check(stManaged.controlMode == .managed && stManaged.cyclePhase == .discharging && hw.writeHistory.count == writesBeforeToManaged, "normal -> managed zero-blip")
+
+        let writesBeforeToNormal = hw.writeHistory.count
+        let stNormal = try ctrl.setMode(.normal)
+        check(stNormal.controlMode == .normal && stNormal.normalCeilingActive && hw.writeHistory.count == writesBeforeToNormal, "managed -> normal zero-blip")
+
+        // 60s cooldown holds at 92% within 20s, disengages after 60s
+        fakeUptime += 20.0
+        hw.telemetry.batteryPercent = 92
+        check(ctrl.reconcileTick() == .normalCeilingSailingBlock && hw.telemetry.adapterBlocked, "60s cooldown prevents rapid disengage")
+        fakeUptime += 45.0
+        check(ctrl.reconcileTick() == .normalCeilingResumedCharge && !hw.telemetry.adapterBlocked && !sg.isHeld, "disengages after 60s cooldown")
+
+        // Symmetric forceRecharge & forceDischarge
+        hw.telemetry.batteryPercent = 55
+        _ = try ctrl.setMode(.managed)
+        let stRech = try ctrl.forceRecharge()
+        check(stRech.controlMode == .managed && stRech.cyclePhase == .recharging && !hw.telemetry.adapterBlocked, "forceRecharge enters recharging")
+        let stDis = try ctrl.forceDischarge()
+        check(stDis.controlMode == .managed && stDis.cyclePhase == .discharging && hw.telemetry.adapterBlocked, "forceDischarge re-enters discharging")
+    }
+
+    static func cdhashPeerAuthorizerAndLiveSocketAuditToken() throws {
+        // 1. Live kernel LOCAL_PEERTOKEN -> SecCode CDHash extraction over real AF_UNIX socketpair
+        var pair: [Int32] = [-1, -1]
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "socketpair succeeded")
+        defer {
+            Darwin.close(pair[0])
+            Darwin.close(pair[1])
+        }
+        let selfCDHash = PeerCodeSignInspector.copyPeerCDHash(socketFD: pair[0])
+        check(selfCDHash != nil && (40...64).contains(selfCDHash!.count), "LOCAL_PEERTOKEN extracted valid hex CDHash (\(selfCDHash ?? "nil"))")
+
+        // 2. Unit-level CDHashPeerAuthorizer matrix + (mtime, ino) reload
+        let allowPath = NSTemporaryDirectory() + "md-allow-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: allowPath) }
+        let trustedHash = selfCDHash ?? String(repeating: "a", count: 40)
+        let otherHash = String(repeating: "b", count: 40)
+
+        let authorizer = CDHashPeerAuthorizer(allowlistPath: allowPath, requireRootOwnedFile: false)
+        let rootPeer = PeerIdentity(uid: 0, isRoot: true, isConsoleUser: false, cdhash: nil)
+        let trustedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: trustedHash)
+        let untrustedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: otherHash)
+        let unsignedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: nil)
+        let otherUser = PeerIdentity(uid: 502, isRoot: false, isConsoleUser: false, cdhash: trustedHash)
+
+        // Missing allowlist: read-only status/hello still open to console user, mutating denied
+        check(authorizer.authorize(peer: trustedConsole, command: "hello") == nil, "console allowed hello without allowlist")
+        check(authorizer.authorize(peer: trustedConsole, command: "status") == nil, "console allowed status without allowlist")
+        check(authorizer.authorize(peer: otherUser, command: "status")?.errorCode == IPCErrorCode.unauthorizedNonConsoleUser, "non-console denied status")
+        check(authorizer.authorize(peer: trustedConsole, command: "set_enabled")?.errorCode == IPCErrorCode.unauthorizedClientAllowlistMissing, "missing allowlist denies mutating command")
+
+        // Write allowlist with otherHash first
+        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [otherHash])).write(to: URL(fileURLWithPath: allowPath), options: .atomic)
+        check(authorizer.authorize(peer: trustedConsole, command: "toggle")?.errorCode == IPCErrorCode.unauthorizedClientBinary, "unlisted CDHash denied toggle")
+        check(authorizer.authorize(peer: unsignedConsole, command: "toggle")?.errorCode == IPCErrorCode.peerIdentityUnverifiable, "missing peer CDHash denied")
+
+        // Atomic replacement of allowlist updates inode/mtime -> reloads automatically and authorizes trustedConsole!
+        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [trustedHash.uppercased()])).write(to: URL(fileURLWithPath: allowPath), options: .atomic)
+        for cmd in ["set_enabled", "toggle", "set_mode", "set_config", "force_discharge", "force_recharge"] {
+            check(authorizer.authorize(peer: trustedConsole, command: cmd) == nil, "trusted CDHash allowed \(cmd)")
+            check(authorizer.authorize(peer: untrustedConsole, command: cmd)?.errorCode == IPCErrorCode.unauthorizedClientBinary, "untrusted CDHash denied \(cmd)")
+        }
+
+        // Root-only lifecycle commands & default-deny unknown commands
+        check(authorizer.authorize(peer: rootPeer, command: "prepare_upgrade") == nil, "root allowed prepare_upgrade")
+        check(authorizer.authorize(peer: rootPeer, command: "restore_and_stop") == nil, "root allowed restore_and_stop")
+        check(authorizer.authorize(peer: trustedConsole, command: "prepare_upgrade")?.errorCode == IPCErrorCode.unauthorizedRootRequired, "console denied prepare_upgrade")
+        check(authorizer.authorize(peer: trustedConsole, command: "restore_and_stop")?.errorCode == IPCErrorCode.unauthorizedRootRequired, "console denied restore_and_stop")
+        check(authorizer.authorize(peer: rootPeer, command: "reset_session")?.errorCode == IPCErrorCode.unknownCommand, "unknown command default-denied even for root")
+        check(authorizer.authorize(peer: trustedConsole, command: "unknown_cmd")?.errorCode == IPCErrorCode.unknownCommand, "unknown command default-denied for console")
+
+        // Production root-ownership check rejects non-root allowlist when geteuid() != 0
+        if geteuid() != 0 {
+            let strictAuth = CDHashPeerAuthorizer(allowlistPath: allowPath, requireRootOwnedFile: true)
+            check(strictAuth.authorize(peer: trustedConsole, command: "toggle")?.errorCode == IPCErrorCode.unauthorizedClientAllowlistMissing, "strict root-owned check rejects user-owned allowlist")
+        }
+
+        // 3. End-to-end IPCServer + IPCClient verification (umask/0660, serverUID check, persistent keep-alive, live CDHash auth)
+        let sockPath = "/tmp/md-ipc-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(sockPath) }
+        let myUID = geteuid()
+        let consoleUIDForTest: uid_t = (myUID >= 500) ? myUID : 501
+
+        let server = IPCServer(
+            socketPath: sockPath,
+            authorizer: authorizer,
+            consoleUIDProvider: { consoleUIDForTest }
+        ) { req, _ in
+            if req.command == "hello" {
+                return IPCResponse(
+                    ok: true,
+                    message: "pong",
+                    handshake: DaemonHandshake(apiVersion: 2, daemonBuildId: "2.0.0", daemonSourceHash: "2.0.0", instanceId: "srv-1", keepAlive: true)
+                )
+            }
+            return IPCResponse(ok: true, message: req.command)
+        }
+        try server.start()
+        defer { server.stop() }
+
+        var sockStat = stat()
+        check(stat(sockPath, &sockStat) == 0 && (sockStat.st_mode & 0o777) == 0o660, "IPCServer socket permissions must be 0660")
+
+        // Default IPCClient requires serverUID == 0 -> rejects non-root server socket
+        if myUID != 0 {
+            let strictClient = IPCClient(socketPath: sockPath)
+            var rejectedNonRoot = false
+            do {
+                _ = try strictClient.send(IPCRequest(command: "status"))
+            } catch let err as IPCError {
+                rejectedNonRoot = (err.errorCode == IPCErrorCode.untrustedDaemonPeer)
+            }
+            check(rejectedNonRoot, "default IPCClient must reject non-root server socket via getpeereid")
+        }
+
+        if myUID >= 500 || myUID == 0 {
+            let kaClient = IPCClient(socketPath: sockPath, keepAlive: true, expectedServerUID: myUID)
+            defer { kaClient.close() }
+            let hs = try kaClient.hello()
+            check(hs.keepAlive == true && hs.instanceId == "srv-1", "persistent client negotiated keep-alive")
+            let r1 = try kaClient.send(IPCRequest(command: "status"))
+            let r2 = try kaClient.send(IPCRequest(command: "toggle"))
+            check(r1.ok && r2.ok && r2.message == "toggle", "persistent socket reused and live CDHash authorized toggle")
+        }
+    }
+
+    static func thermalCutoffAndHysteresisLockout() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        var currentThermal: ProcessInfo.ThermalState = .nominal
+
+        let rt = InMemoryRuntimeStateStore()
+        let sg = SleepGuard(backend: sb, snapshotPath: snap)
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, normalMaxBatteryPercent: 90, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt,
+            thermalStateProvider: { currentThermal }
+        )
+        ctrl.startup()
+
+        // 1. Active discharging hits 45.0 °C -> emergency restore (CHIE=0x00, SleepGuard released, reason="thermal_safety")
+        hw.telemetry.batteryPercent = 70
+        hw.telemetry.batteryTempC = 32.0
+        _ = try ctrl.setEnabled(true)
+        check(hw.telemetry.adapterBlocked && sb.sleepDisabled, "discharging before thermal trip")
+
+        hw.telemetry.batteryTempC = 45.0
+        check(ctrl.reconcileTick() == .autoRestoredThermalSafety, "45.0°C triggers thermal safety restore")
+        check(!hw.telemetry.adapterBlocked && !sb.sleepDisabled && ctrl.status().cyclePhase == .recharging && ctrl.status().autoRestoredReason == "thermal_safety", "CHIE=0x00 and SleepGuard released on thermal_safety")
+
+        // 2. Hysteresis lockout at 43.0 °C (> 41.0 °C): manual enable, forceDischarge, startup resume, and normal cap-hold ALL blocked!
+        hw.telemetry.batteryTempC = 43.0
+        var blockedEnableAt43 = false
+        do { _ = try ctrl.setEnabled(true) } catch ControllerError.thermalLockout { blockedEnableAt43 = true }
+        check(blockedEnableAt43, "manual setEnabled(true) blocked at 43.0°C during thermal hysteresis lockout")
+
+        var blockedForceAt43 = false
+        do { _ = try ctrl.forceDischarge() } catch ControllerError.thermalLockout { blockedForceAt43 = true }
+        check(blockedForceAt43, "forceDischarge blocked at 43.0°C during thermal hysteresis lockout")
+
+        // Normal-mode cap-hold at 95% (limit 90%) ALSO stays blocked during lockout at 43.0°C
+        hw.telemetry.batteryPercent = 95
+        _ = try ctrl.setMode(.normal)
+        check(!ctrl.status().normalCeilingActive && !hw.telemetry.adapterBlocked, "normal-mode cap-hold must NOT engage during 43.0°C thermal lockout")
+
+        // Startup resume with persisted managed/discharging at 46.0°C fails closed to recharging with thermal_safety
+        let rtHotBoot = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging))
+        hw.telemetry.batteryTempC = 46.0
+        hw.telemetry.batteryPercent = 70
+        let hotBootCtrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtHotBoot,
+            thermalStateProvider: { currentThermal }
+        )
+        hotBootCtrl.startup()
+        check(hotBootCtrl.status().cyclePhase == .recharging && hotBootCtrl.status().autoRestoredReason == "thermal_safety" && !hw.telemetry.adapterBlocked, "startup resume enforces thermal lockout")
+
+        // 3. Recovery requires 2 consecutive <= 41.0 °C + nominal/fair readings
+        hw.telemetry.batteryTempC = 40.5
+        currentThermal = .fair
+        // Sample 1 at 40.5°C: still needs 2nd consecutive confirmation
+        var blockedFirstCoolSample = false
+        do { _ = try ctrl.setEnabled(true) } catch ControllerError.thermalLockout { blockedFirstCoolSample = true }
+        check(blockedFirstCoolSample, "first cool sample increments counter without immediately unlocking")
+
+        // Sample 2 at 40.5°C: clears hysteresis lockout and allows re-enable!
+        let stResumed = try ctrl.setEnabled(true)
+        check(stResumed.controlMode == .managed && stResumed.cyclePhase == .discharging && hw.telemetry.adapterBlocked, "second consecutive <=41.0°C sample clears thermal lockout")
+
+        // 4. Clamshell closed + .serious trips thermal_safety even at 34°C; sensor fault also trips fail-closed
+        hw.telemetry.batteryTempC = 34.0
+        hw.telemetry.clamshellClosed = true
+        currentThermal = .serious
+        check(ctrl.reconcileTick() == .autoRestoredThermalSafety && !hw.telemetry.adapterBlocked, "clamshellClosed + .serious triggers thermal_safety")
+
+        hw.telemetry.clamshellClosed = false
+        currentThermal = .nominal
+        _ = ctrl.reconcileTick() // cool sample 1
+        _ = try ctrl.forceDischarge() // cool sample 2 -> discharging
+        check(hw.telemetry.adapterBlocked, "discharging resumed")
+
+        hw.telemetry.batteryTempValid = false
+        hw.telemetry.batteryTempFault = true
+        check(ctrl.reconcileTick() == .autoRestoredThermalSafety && !hw.telemetry.adapterBlocked, "sensor fault triggers fail-closed thermal_safety restore")
+    }
+
+    static func nonClobberingSleepGuardCoexistence() throws {
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-sg-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let sg = SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-1" })
+
+        // 1. Clam Guard already set SleepDisabled = true BEFORE acquire():
+        //    weSetIt = false -> zero pmset writes on both acquire() and release()!
+        sb.sleepDisabled = true
+        try sg.acquire()
+        check(sg.isHeld && !sg.ownsSleepDisabled && sb.writeHistory.isEmpty && !FileManager.default.fileExists(atPath: snap), "preexisting external SleepDisabled must NOT write pmset or snapshot")
+        check(sg.release() && sb.sleepDisabled == true && sb.writeHistory.isEmpty, "release must leave external SleepDisabled=true untouched")
+
+        // 2. Emergency restore with NO snapshot and external SleepDisabled=true must NEVER blind-write 0!
+        check(sg.emergencyRestore() == true && sb.sleepDisabled == true && sb.writeHistory.isEmpty, "emergencyRestore without snapshot must NOT clobber external SleepDisabled")
+
+        // 3. Corrupt snapshot while SleepDisabled=true refuses to blind-write 0
+        try Data("corrupt-json".utf8).write(to: URL(fileURLWithPath: snap))
+        check(sg.emergencyRestore() == false && sb.sleepDisabled == true && sb.writeHistory.isEmpty, "emergencyRestore with corrupt snapshot and SleepDisabled=true must refuse to clobber")
+        try? FileManager.default.removeItem(atPath: snap)
+
+        // 4. Mid-session external clear (`Clam Guard` / user sets SleepDisabled=0 while discharging with lid closed):
+        //    Do NOT re-force 1; restore CHIE=0x00 and set autoRestoredReason = "external_sleep_restored"!
+        sb.sleepDisabled = false
+        sb.writeHistory.removeAll()
+        let hw = MockHardware()
+        hw.telemetry.clamshellClosed = true
+        let sg2 = SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-1" })
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg2,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        let stOn = try ctrl.setEnabled(true)
+        check(stOn.adapterBlocked && stOn.sleepGuardHeldByUs && sb.sleepDisabled == true && sb.writeHistory == [true], "MacDischarge acquired sole SleepGuard ownership")
+
+        // External actor clears SleepDisabled to 0 mid-session
+        sb.sleepDisabled = false
+        let writesBeforeTick = sb.writeHistory.count
+        let outcome = ctrl.reconcileTick()
+        check(outcome == .autoRestoredExternalSleep, "external SleepDisabled drop returns autoRestoredExternalSleep")
+        check(sb.sleepDisabled == false && sb.writeHistory.count == writesBeforeTick, "must NOT re-force pmset disablesleep 1 after external clear")
+        let stAfter = ctrl.status()
+        check(!hw.telemetry.adapterBlocked && stAfter.cyclePhase == .recharging && stAfter.autoRestoredReason == "external_sleep_restored" && !stAfter.sleepGuardHeldByUs, "restored CHIE=0x00 and exited clamshell discharge with external_sleep_restored")
+
+        // 5. Valid weSetIt=true crash snapshot IS restored to 0 by emergencyRestore()
+        try sg2.acquire()
+        check(sb.sleepDisabled == true && FileManager.default.fileExists(atPath: snap), "snapshot created for owned session")
+        let crashRecoverySG = SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-1" })
+        check(crashRecoverySG.emergencyRestore() == true && sb.sleepDisabled == false && !FileManager.default.fileExists(atPath: snap), "emergencyRestore restores verified owned snapshot to 0")
+    }
+
+    static func nonBlockingStatusCacheAndAdaptivePollSchedule() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-cache-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        var fakeUptime: TimeInterval = 500.0
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            statusCacheTTL: 1.5,
+            uptimeProvider: { fakeUptime }
+        )
+        ctrl.startup()
+        check(ctrl.recommendedPollSchedule() == PollSchedule(intervalSeconds: 30.0, leewaySeconds: 5.0), "idle schedule is 30s / 5s leeway")
+
+        // 10 rapid status() calls within 1.5s TTL perform 0 additional hardware sweeps
+        let readsAfterStartup = hw.readCount
+        for _ in 0..<10 {
+            _ = ctrl.status()
+        }
+        check(hw.readCount == readsAfterStartup, "cached PowerStatus served within 1.5s TTL with zero hardware sweeps")
+
+        // Invalidation immediately triggers fresh read on next status()
+        hw.telemetry.batteryPercent = 68
+        ctrl.invalidateStatusCache()
+        check(ctrl.status().batteryPercent == 68 && hw.readCount == readsAfterStartup + 1, "invalidateStatusCache refreshes on next status()")
+
+        // Active discharge (> min + 3) -> 5s / 1s leeway; near floor (<= min + 3) -> 2s / 0.3s leeway
+        _ = try ctrl.setEnabled(true)
+        check(ctrl.recommendedPollSchedule() == PollSchedule(intervalSeconds: 5.0, leewaySeconds: 1.0), "active discharge > min+3 uses 5s / 1s leeway")
+        hw.telemetry.batteryPercent = 23
+        _ = ctrl.reconcileTick()
+        check(ctrl.recommendedPollSchedule() == PollSchedule(intervalSeconds: 2.0, leewaySeconds: 0.3), "near-floor <= min+3 uses 2s / 0.3s leeway")
+
+        // Non-blocking status() while pmset blocks controller lock on a background thread
+        _ = try ctrl.setEnabled(false)
+        hw.telemetry.batteryPercent = 60
+        sb.setDelaySeconds = 0.25
+        let doneSem = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = try? ctrl.setEnabled(true)
+            doneSem.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.04)
+        fakeUptime += 10.0 // Force TTL expiration while pmset is mid-flight!
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let nonBlockingSnap = ctrl.status()
+        let elapsedMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000.0
+        check(nonBlockingSnap.daemonRunning && elapsedMs < 50.0, "status() must return non-blocking (<50ms, actual \(String(format: "%.2f", elapsedMs))ms) while pmset is running")
+        _ = doneSem.wait(timeout: .now() + 2.0)
+    }
+
+    static func localizedErrorCodesZeroCJKInEnglish() throws {
+        let allCodes = [
+            IPCErrorCode.daemonUnavailable,
+            IPCErrorCode.untrustedDaemonPeer,
+            IPCErrorCode.socketError,
+            IPCErrorCode.protocolError,
+            IPCErrorCode.invalidRequest,
+            IPCErrorCode.serverShuttingDown,
+            IPCErrorCode.unknownCommand,
+            IPCErrorCode.missingParameter,
+            IPCErrorCode.peerIdentityUnverifiable,
+            IPCErrorCode.unauthorizedRootRequired,
+            IPCErrorCode.unauthorizedNonConsoleUser,
+            IPCErrorCode.unauthorizedClientBinary,
+            IPCErrorCode.unauthorizedClientAllowlistMissing,
+            IPCErrorCode.batteryUnknown,
+            IPCErrorCode.batteryBelowFloor,
+            IPCErrorCode.batteryAtOrAboveCeiling,
+            IPCErrorCode.invalidBatteryRange,
+            IPCErrorCode.invalidNormalMaxPercent,
+            IPCErrorCode.staleStateRevision,
+            IPCErrorCode.instanceMismatch,
+            IPCErrorCode.lifecycleFrozen,
+            IPCErrorCode.pendingRestoreInProgress,
+            IPCErrorCode.restoreVerificationFailed,
+            IPCErrorCode.thermalLockout,
+            IPCErrorCode.smcOpenFailed,
+            IPCErrorCode.adapterControlUnsupported,
+            IPCErrorCode.chargeInhibitUnsupported,
+            IPCErrorCode.privilegeRequired,
+            IPCErrorCode.smcReadbackMismatch,
+            IPCErrorCode.smcChargeInhibitReadbackMismatch,
+            IPCErrorCode.smcWriteFailed,
+            IPCErrorCode.sleepGuardFailed,
+            IPCErrorCode.sleepGuardTimedOut,
+            IPCErrorCode.sleepGuardReadFailed,
+            IPCErrorCode.sleepGuardReadbackMismatch,
+            IPCErrorCode.sleepGuardCorruptSnapshot
+        ]
+
+        for code in allCodes {
+            let en = localizedErrorMessage(code: code, fallback: nil, lang: .en)
+            let zh = localizedErrorMessage(code: code, fallback: nil, lang: .zh)
+            check(!en.isEmpty && !hasCJK(en), "EN message for \(code) must contain zero CJK: \(en)")
+            check(!zh.isEmpty && hasCJK(zh), "ZH message for \(code) must be localized in Chinese: \(zh)")
+        }
+
+        // Fallback sanitization guarantees zero CJK leaks in EN even if talking to legacy v1 daemon
+        let legacyFallbackEN = localizedErrorMessage(code: nil, fallback: "旧版中文错误信息", lang: "en")
+        check(!hasCJK(legacyFallbackEN), "legacy CJK fallback sanitized in EN")
+        let openFutureEN = localizedErrorMessage(code: "future_v3_error", fallback: "Future capability unavailable.", lang: "en")
+        check(openFutureEN == "Future capability unavailable.", "unknown future open String errorCode uses clean English fallback")
+    }
+
+    static func releaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws {
+        // Strict SemVer regex `^v([0-9]+)\.([0-9]+)\.([0-9]+)$`
+        check(ReleaseVersion.parseTag("v2.1.0") == ReleaseVersion(major: 2, minor: 1, patch: 0), "valid v2.1.0 parses")
+        check(ReleaseVersion.parseTag("2.1.0") == nil, "missing v prefix rejected")
+        check(ReleaseVersion.parseTag("v2.1.0-beta.1") == nil, "prerelease tag suffix rejected")
+        check(ReleaseVersion.parseTag("v2.1") == nil, "2-component version rejected")
+
+        // 1. HTTP 404 -> .noPublishedRelease
+        let t404 = MockReleaseTransport()
+        t404.fetchHandler = { _, _, _ in (Data(), 404) }
+        let res404 = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: t404)
+        check(res404 == .noPublishedRelease(currentVersion: "v2.0.0"), "HTTP 404 returns .noPublishedRelease")
+
+        // 2. HTTP 429 & 403 -> .rateLimited
+        for code in [429, 403] {
+            let tRate = MockReleaseTransport()
+            tRate.fetchHandler = { _, _, _ in (Data(), code) }
+            var gotRateLimited = false
+            do {
+                _ = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tRate)
+            } catch ReleaseUpdaterError.rateLimited(let sc) where sc == code {
+                gotRateLimited = true
+            }
+            check(gotRateLimited, "HTTP \(code) maps to .rateLimited")
+        }
+
+        // 3. Draft / prerelease skipped cleanly as .noPublishedRelease
+        let tDraft = MockReleaseTransport()
+        tDraft.fetchHandler = { _, _, _ in
+            let json = #"{"tag_name":"v2.5.0","draft":true,"prerelease":false,"assets":[]}"#
+            return (Data(json.utf8), 200)
+        }
+        let resDraft = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tDraft)
+        check(resDraft == .noPublishedRelease(currentVersion: "v2.0.0"), "draft release treated as .noPublishedRelease")
+
+        // 4. Anti-downgrade & same-version guard (v1.9.0 and v2.0.0 -> .upToDate)
+        for tag in ["v1.9.0", "v2.0.0"] {
+            let tOlder = MockReleaseTransport()
+            tOlder.fetchHandler = { _, _, _ in
+                let json = """
+                {"tag_name":"\(tag)","draft":false,"prerelease":false,"assets":[]}
+                """
+                return (Data(json.utf8), 200)
+            }
+            let resOlder = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tOlder)
+            check(resOlder == .upToDate(currentVersion: "v2.0.0", remoteVersion: tag), "\(tag) <= v2.0.0 must return .upToDate")
+        }
+
+        // 5. Newer v2.1.0 with exact release.yml assets & sha256 file returns .updateAvailable
+        let fakeSha = String(repeating: "a", count: 64)
+        let tNew = MockReleaseTransport()
+        tNew.fetchHandler = { url, _, _ in
+            if url == ReleaseConstants.latestReleaseURL {
+                let json = """
+                {
+                  "tag_name": "v2.1.0",
+                  "draft": false,
+                  "prerelease": false,
+                  "html_url": "https://github.com/eatingDream/mac-discharge/releases/tag/v2.1.0",
+                  "assets": [
+                    {
+                      "name": "mac-discharge-v2.1.0-macos-arm64.tar.gz",
+                      "browser_download_url": "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz",
+                      "size": 1024000
+                    },
+                    {
+                      "name": "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
+                      "browser_download_url": "https://objects.githubusercontent.com/github-production-release-asset/mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
+                      "size": 128
+                    }
+                  ]
+                }
+                """
+                return (Data(json.utf8), 200)
+            }
+            return (Data("\(fakeSha)  mac-discharge-v2.1.0-macos-arm64.tar.gz\n".utf8), 200)
+        }
+        let res = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tNew)
+        if case .updateAvailable(let info) = res {
+            check(info.tagName == "v2.1.0" && info.expectedSHA256 == fakeSha, "v2.1.0 updateAvailable extracts exact assets and sha256")
+        } else {
+            check(false, "expected .updateAvailable for v2.1.0")
+        }
+    }
+
+    static func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws {
+        // 1. Direct URL pinning validation
+        check((try? ReleaseUpdater.validateRemoteURL(URL(string: "https://api.github.com/repos/eatingDream/mac-discharge/releases/latest")!)) != nil, "api.github.com HTTPS allowed")
+        check((try? ReleaseUpdater.validateRemoteURL(URL(string: "https://release-assets.githubusercontent.com/file.tar.gz")!)) != nil, "release-assets.githubusercontent.com HTTPS allowed")
+
+        for bad in [
+            "http://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/a.tar.gz",
+            "https://evil.example.com/mac-discharge-v2.1.0-macos-arm64.tar.gz",
+            "https://github.com.evil.example/file.tar.gz",
+            "https://user@github.com/file.tar.gz"
+        ] {
+            var rejected = false
+            do {
+                try ReleaseUpdater.validateRemoteURL(URL(string: bad)!)
+            } catch ReleaseUpdaterError.untrustedRemoteURL {
+                rejected = true
+            }
+            check(rejected, "untrusted URL must be rejected: \(bad)")
+        }
+
+        // 2. PinnedRedirectSessionDelegate blocks redirect to untrusted host while allowing GitHub CDN
+        let delegate = PinnedRedirectSessionDelegate()
+        let dummySession = URLSession(configuration: .ephemeral)
+        defer { dummySession.invalidateAndCancel() }
+        let dummyTask = dummySession.dataTask(with: ReleaseConstants.latestReleaseURL)
+        let dummyResp = HTTPURLResponse(url: ReleaseConstants.latestReleaseURL, statusCode: 302, httpVersion: nil, headerFields: nil)!
+
+        var allowedReq: URLRequest? = URLRequest(url: URL(string: "https://github.com/placeholder")!)
+        delegate.urlSession(
+            dummySession,
+            task: dummyTask,
+            willPerformHTTPRedirection: dummyResp,
+            newRequest: URLRequest(url: URL(string: "https://objects.githubusercontent.com/asset.tar.gz")!)
+        ) { req in allowedReq = req }
+        check(allowedReq != nil && delegate.rejectedRedirectURL == nil, "trusted CDN redirect allowed")
+
+        var blockedReq: URLRequest? = URLRequest(url: ReleaseConstants.latestReleaseURL)
+        let evilURL = URL(string: "https://attacker.invalid/malicious.tar.gz")!
+        delegate.urlSession(
+            dummySession,
+            task: dummyTask,
+            willPerformHTTPRedirection: dummyResp,
+            newRequest: URLRequest(url: evilURL)
+        ) { req in blockedReq = req }
+        check(blockedReq == nil && delegate.rejectedRedirectURL == evilURL, "untrusted redirect target blocked and recorded")
+
+        // 3. Untrusted asset download URL inside release payload rejected
+        let tBadAsset = MockReleaseTransport()
+        tBadAsset.fetchHandler = { _, _, _ in
+            let json = """
+            {
+              "tag_name": "v2.1.0",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {"name": "mac-discharge-v2.1.0-macos-arm64.tar.gz", "browser_download_url": "https://evil.example.com/x.tar.gz"},
+                {"name": "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256", "browser_download_url": "https://github.com/x.sha256"}
+              ]
+            }
+            """
+            return (Data(json.utf8), 200)
+        }
+        var rejectedAssetURL = false
+        do {
+            _ = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tBadAsset)
+        } catch ReleaseUpdaterError.untrustedRemoteURL {
+            rejectedAssetURL = true
+        }
+        check(rejectedAssetURL, "untrusted asset browser_download_url rejected")
+
+        // 4. SHA-256 mismatch rejected in stageVerifiedRelease
+        let info = ReleaseInfo(
+            tagName: "v2.1.0",
+            version: ReleaseVersion(major: 2, minor: 1, patch: 0),
+            htmlURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/tag/v2.1.0")!,
+            archiveName: "mac-discharge-v2.1.0-macos-arm64.tar.gz",
+            archiveURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz")!,
+            archiveSizeBytes: 128,
+            checksumName: "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
+            checksumURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256")!,
+            expectedSHA256: String(repeating: "f", count: 64),
+            publishedAtISO: nil
+        )
+        let tMismatch = MockReleaseTransport()
+        tMismatch.downloadHandler = { _, dst, _ in
+            try Data("not-matching-tarball-content".utf8).write(to: dst)
+            return 200
+        }
+        var caughtMismatch = false
+        do {
+            _ = try ReleaseUpdater.stageVerifiedRelease(info, transport: tMismatch)
+        } catch ReleaseUpdaterError.checksumMismatch {
+            caughtMismatch = true
+        }
+        check(caughtMismatch, "SHA-256 mismatch must fail staging")
+    }
+
+    static func releaseUpdaterTarSafetyValidation() throws {
+        let fm = FileManager.default
+        let workDir = fm.temporaryDirectory.appendingPathComponent("md-tar-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: workDir) }
+
+        func runTar(_ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            p.arguments = args
+            try p.run()
+            p.waitUntilExit()
+            check(p.terminationStatus == 0, "tar \(args.joined(separator: " ")) should succeed")
+        }
+
+        // 1. Valid release.yml-layout tarball passes
+        let validStage = workDir.appendingPathComponent("valid-stage", isDirectory: true)
+        try fm.createDirectory(at: validStage.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: validStage.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: validStage.appendingPathComponent("MacDischarge.app/Contents/MacOS"), withIntermediateDirectories: true)
+        try Data("#!/bin/bash\n".utf8).write(to: validStage.appendingPathComponent("scripts/install.sh"))
+        try Data("cli".utf8).write(to: validStage.appendingPathComponent("bin/mac-discharge"))
+        try Data("daemon".utf8).write(to: validStage.appendingPathComponent("bin/mac-discharge-daemon"))
+        try Data("app".utf8).write(to: validStage.appendingPathComponent("MacDischarge.app/Contents/MacOS/MacDischarge"))
+
+        let validTar = workDir.appendingPathComponent("valid.tar.gz")
+        try runTar(["-czf", validTar.path, "-C", validStage.path, "."])
+        try ReleaseUpdater.validateArchiveSafety(at: validTar)
+
+        // 2. Symlink tarball rejected
+        let symStage = workDir.appendingPathComponent("sym-stage", isDirectory: true)
+        try fm.copyItem(at: validStage, to: symStage)
+        try fm.createSymbolicLink(atPath: symStage.appendingPathComponent("evil-link").path, withDestinationPath: "/etc/passwd")
+        let symTar = workDir.appendingPathComponent("symlink.tar.gz")
+        try runTar(["-czf", symTar.path, "-C", symStage.path, "."])
+        var rejectedSymlink = false
+        do {
+            try ReleaseUpdater.validateArchiveSafety(at: symTar)
+        } catch ReleaseUpdaterError.unsafeArchive {
+            rejectedSymlink = true
+        }
+        check(rejectedSymlink, "tarball containing symlink must be rejected")
+
+        // 3. Tar-slip (`../`) tarball crafted via Python tarfile rejected
+        let slipTar = workDir.appendingPathComponent("tarslip.tar.gz")
+        let py = Process()
+        py.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        py.arguments = [
+            "-c",
+            """
+            import io, tarfile, sys
+            with tarfile.open(sys.argv[1], "w:gz") as tf:
+                for name in ["./scripts/install.sh", "./bin/mac-discharge", "./bin/mac-discharge-daemon", "./MacDischarge.app/Contents/MacOS/MacDischarge", "../../etc/cron.d/pwn"]:
+                    info = tarfile.TarInfo(name)
+                    data = b"x"
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            """,
+            slipTar.path
+        ]
+        try py.run()
+        py.waitUntilExit()
+        check(py.terminationStatus == 0, "python3 test tar-slip fixture created")
+        var rejectedSlip = false
+        do {
+            try ReleaseUpdater.validateArchiveSafety(at: slipTar)
+        } catch ReleaseUpdaterError.unsafeArchive {
+            rejectedSlip = true
+        }
+        check(rejectedSlip, "tarball containing ../ traversal must be rejected")
+    }
+
+    static func liveHardwareReadOnlyProbeIfEnabled() throws {
+        guard ProcessInfo.processInfo.environment["MAC_DISCHARGE_LIVE_HW"] == "1" else {
+            return
+        }
+        let hw = try LiveSMCHardwareBackend()
+        let t1 = hw.readTelemetry()
+        let t2 = hw.readTelemetry() // Exercises keyInfo cache, probed candidate mask, cached IOKit services, and cached USB-PD SOP
+        check(t1.smcAvailable && t2.smcAvailable, "AppleSMC should be available")
+        check(t1.adapterControlAvailable && !t1.adapterKey.isEmpty, "adapter control key should be detected")
+        check((0...100).contains(t1.batteryPercent), "battery percent valid (\(t1.batteryPercent))")
+        check(t1.batteryTempValid && !t1.batteryTempFault, "live AppleSmartBatteryPack temperature must be valid")
+        if let tempC = t1.batteryTempC {
+            check(tempC >= 10.0 && tempC <= 85.0, "live battery temperature in [10, 85] °C (\(tempC) °C)")
+        }
+        check(!hasCJK(t1.adapterProtocol), "adapterProtocol must be pure ASCII (\(t1.adapterProtocol))")
+        check(hw.currentBootUUID() != nil, "kern.bootsessionuuid must be readable")
+    }
+}
+
+#if canImport(XCTest)
+final class WatchdogTests: XCTestCase {
+    func testEnableBlockingAndAutoReapply() throws { try WatchdogTestCases.enableBlockingAndAutoReapply() }
+    func testLowBatteryFloorAndUnknownBatteryFailSafe() throws { try WatchdogTestCases.lowBatteryFloorAndUnknownBatteryFailSafe() }
+    func testClamshellFailedRestoreRetainsSleepGuard() throws { try WatchdogTestCases.clamshellFailedRestoreRetainsSleepGuard() }
+    func testAmbiguousBlockFailureAndStartupUnreadableAdapter() throws { try WatchdogTestCases.ambiguousBlockFailureAndStartupUnreadableAdapter() }
+    func testMonotonicUpgradeHandoffLifecycle() throws { try WatchdogTestCases.monotonicUpgradeHandoffLifecycle() }
+    func testRangeValidationRollbackAndCeilingModes() throws { try WatchdogTestCases.rangeValidationRollbackAndCeilingModes() }
+    func testLegacyFloorClampingAndWireCompatibility() throws { try WatchdogTestCases.legacyFloorClampingAndWireCompatibility() }
+    func testIPCFramingBufferedPostNewlineAndLimits() throws { try WatchdogTestCases.ipcFramingBufferedPostNewlineAndLimits() }
+    func testColdBootLowMarginAndHoldingRecovery() throws { try WatchdogTestCases.coldBootLowMarginAndHoldingRecovery() }
+    func testPersistedPendingRestoreAndShutdownSemantics() throws { try WatchdogTestCases.persistedPendingRestoreAndShutdownSemantics() }
+    func testUpdateConfigImmediateReconcileAndOptimisticConcurrency() throws { try WatchdogTestCases.updateConfigImmediateReconcileAndOptimisticConcurrency() }
+    func testNormalModeCeilingAndZeroBlipHandoff() throws { try WatchdogTestCases.normalModeCeilingAndZeroBlipHandoff() }
+    func testCDHashPeerAuthorizerAndLiveSocketAuditToken() throws { try WatchdogTestCases.cdhashPeerAuthorizerAndLiveSocketAuditToken() }
+    func testThermalCutoffAndHysteresisLockout() throws { try WatchdogTestCases.thermalCutoffAndHysteresisLockout() }
+    func testNonClobberingSleepGuardCoexistence() throws { try WatchdogTestCases.nonClobberingSleepGuardCoexistence() }
+    func testNonBlockingStatusCacheAndAdaptivePollSchedule() throws { try WatchdogTestCases.nonBlockingStatusCacheAndAdaptivePollSchedule() }
+    func testLocalizedErrorCodesZeroCJKInEnglish() throws { try WatchdogTestCases.localizedErrorCodesZeroCJKInEnglish() }
+    func testReleaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
+    func testReleaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
+    func testReleaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
+    func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
+}
+#elseif canImport(Testing)
+@Suite("WatchdogCoreTests", .serialized)
+struct WatchdogTests {
+    @Test func enableBlockingAndAutoReapply() throws { try WatchdogTestCases.enableBlockingAndAutoReapply() }
+    @Test func lowBatteryFloorAndUnknownBatteryFailSafe() throws { try WatchdogTestCases.lowBatteryFloorAndUnknownBatteryFailSafe() }
+    @Test func clamshellFailedRestoreRetainsSleepGuard() throws { try WatchdogTestCases.clamshellFailedRestoreRetainsSleepGuard() }
+    @Test func ambiguousBlockFailureAndStartupUnreadableAdapter() throws { try WatchdogTestCases.ambiguousBlockFailureAndStartupUnreadableAdapter() }
+    @Test func monotonicUpgradeHandoffLifecycle() throws { try WatchdogTestCases.monotonicUpgradeHandoffLifecycle() }
+    @Test func rangeValidationRollbackAndCeilingModes() throws { try WatchdogTestCases.rangeValidationRollbackAndCeilingModes() }
+    @Test func legacyFloorClampingAndWireCompatibility() throws { try WatchdogTestCases.legacyFloorClampingAndWireCompatibility() }
+    @Test func ipcFramingBufferedPostNewlineAndLimits() throws { try WatchdogTestCases.ipcFramingBufferedPostNewlineAndLimits() }
+    @Test func coldBootLowMarginAndHoldingRecovery() throws { try WatchdogTestCases.coldBootLowMarginAndHoldingRecovery() }
+    @Test func persistedPendingRestoreAndShutdownSemantics() throws { try WatchdogTestCases.persistedPendingRestoreAndShutdownSemantics() }
+    @Test func updateConfigImmediateReconcileAndOptimisticConcurrency() throws { try WatchdogTestCases.updateConfigImmediateReconcileAndOptimisticConcurrency() }
+    @Test func normalModeCeilingAndZeroBlipHandoff() throws { try WatchdogTestCases.normalModeCeilingAndZeroBlipHandoff() }
+    @Test func cdhashPeerAuthorizerAndLiveSocketAuditToken() throws { try WatchdogTestCases.cdhashPeerAuthorizerAndLiveSocketAuditToken() }
+    @Test func thermalCutoffAndHysteresisLockout() throws { try WatchdogTestCases.thermalCutoffAndHysteresisLockout() }
+    @Test func nonClobberingSleepGuardCoexistence() throws { try WatchdogTestCases.nonClobberingSleepGuardCoexistence() }
+    @Test func nonBlockingStatusCacheAndAdaptivePollSchedule() throws { try WatchdogTestCases.nonBlockingStatusCacheAndAdaptivePollSchedule() }
+    @Test func localizedErrorCodesZeroCJKInEnglish() throws { try WatchdogTestCases.localizedErrorCodesZeroCJKInEnglish() }
+    @Test func releaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
+    @Test func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
+    @Test func releaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
+    @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
+}
+#endif

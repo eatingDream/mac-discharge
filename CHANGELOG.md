@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+## 2.0.0
+
+### Features
+
+* Native SwiftPM build (`Package.swift`) with zero external dependencies and `XCTest` / Swift Testing suite (`WatchdogCoreTests`, `./scripts/test.sh`)
+* `LOCAL_PEERTOKEN` + SHA-256 `CDHash` peer verification against root-owned `/Library/Application Support/MacDischarge/allowed_clients.json`
+* Event-driven daemon run loop (`IOPSNotification` + `IORegisterForSystemPower` + coalesced `DispatchSourceTimer`) and SMC keyinfo/probe caching (`<0.03%` idle CPU)
+* Hardware thermal cutoff (`45°C` trip / `41°C` hysteresis) and non-clobbering `SleepGuard` coexistence with `Clam Guard`
+* Bilingual (`EN` / `ZH`) error code localization and modularized SwiftUI menu bar app

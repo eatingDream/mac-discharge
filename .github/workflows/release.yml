@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to build and attach release assets for (e.g. v2.0.0)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "Git tag to build and attach release assets for"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  ensure-release:
+    name: Validate tag & ensure GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Validate tag format
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "error: invalid release tag '$TAG' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+      - name: Sanitization guard
+        run: bash scripts/check_sanitized.sh
+      - name: Ensure release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            ver="${TAG#v}"
+            awk -v v="$ver" '/^###? / { p = index($0, "[" v "]") > 0 || index($0, " " v " ") > 0; next } /^\[[^]]*\]: / { next } p' CHANGELOG.md > release-notes.md
+            if [ -s release-notes.md ]; then
+              notes=(--notes-file release-notes.md)
+            else
+              notes=(--generate-notes)
+            fi
+            extra=()
+            if [[ "$TAG" == *-* ]]; then extra=(--prerelease); fi
+            gh release create "$TAG" --title "$TAG" "${extra[@]}" "${notes[@]}"
+          fi
+
+  build-macos:
+    name: Build & package macOS arm64 tarball
+    needs: ensure-release
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - name: Shell & Info.plist checks
+        run: |
+          bash -n scripts/*.sh
+          plutil -lint Sources/MenuBarApp/Info.plist
+      - name: Run SwiftPM tests
+        run: ./scripts/test.sh
+      - name: Build & verify release artifacts
+        run: ./scripts/build.sh
+      - name: Package macOS arm64 tarball
+        run: |
+          OUT="${RUNNER_TEMP}/artifacts-macos"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+          ARCHIVE="mac-discharge-${TAG}-macos-arm64.tar.gz"
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/bin" "$STAGE/scripts" "$STAGE/assets" "$STAGE/docs"
+          cp -R build/MacDischarge.app "$STAGE/MacDischarge.app"
+          install -m 0755 build/bin/mac-discharge "$STAGE/bin/mac-discharge"
+          install -m 0755 build/bin/mac-discharge-daemon "$STAGE/bin/mac-discharge-daemon"
+          install -m 0755 scripts/install.sh "$STAGE/scripts/install.sh"
+          install -m 0755 scripts/uninstall.sh "$STAGE/scripts/uninstall.sh"
+          cp assets/logo.svg "$STAGE/assets/logo.svg"
+          cp docs/ai-guide.md "$STAGE/docs/ai-guide.md"
+          cp llms.txt "$STAGE/llms.txt"
+          cp LICENSE "$STAGE/LICENSE"
+          cp README.md "$STAGE/README.md"
+          cp README.zh-CN.md "$STAGE/README.zh-CN.md"
+          COPYFILE_DISABLE=1 tar -czf "${OUT}/${ARCHIVE}" -C "$STAGE" .
+          (cd "$OUT" && shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256" && cat "${ARCHIVE}.sha256")
+          rm -rf "$STAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-macos
+          path: ${{ runner.temp }}/artifacts-macos/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Upload GitHub Release assets
+    needs: [ensure-release, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist-macos
+          path: dist-artifacts
+      - name: Verify checksums
+        run: (cd dist-artifacts && sha256sum -c ./*.sha256)
+      - name: Upload release tarballs and checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" -R "$REPO" dist-artifacts/*.tar.gz dist-artifacts/*.tar.gz.sha256 --clobber
