@@ -676,6 +676,10 @@ struct BatteryRangeBarView: View {
         let theme = prefs.palette
         let lang = prefs.lang
         let isManaged = status.controlMode == .managed
+        let displayMode = status.displayControlMode
+        let isChargingFlow = status.physicalPowerFlow == .chargingOrHoldingAC
+        let flowFg = isChargingFlow ? theme.green : theme.red
+        let flowSoft = isChargingFlow ? theme.greenSoft : theme.redSoft
         let hasBattery = status.batteryPercent >= 0
         let pct = max(0, min(100, status.batteryPercent))
         let sMin = rangeCtl.shownMin(server: status.minBatteryPercent)
@@ -688,6 +692,7 @@ struct BatteryRangeBarView: View {
             || (isManaged && rangeCtl.phase == .idle && status.ceilingMode == "passthrough")
 
         let showNormalCHIEHint = !isManaged
+            && displayMode == .normalCeiling
             && !rangeCtl.statusPillError
             && sNormEnabled
             && sNormMax < 100
@@ -695,27 +700,35 @@ struct BatteryRangeBarView: View {
 
         let (chipText, chipFg, chipBg): (String, Color, Color) = {
             if rangeCtl.statusPillError {
-                return (L10n.t(lang, "设置失败", "Save Failed"), theme.red, theme.redSoft)
+                return (L10n.t(lang, "保存失败", "Save Failed"), theme.red, theme.redSoft)
             }
-            if isManaged {
-                if hasBattery && pct < sMin {
-                    return (L10n.t(lang, "低于下限·恢复充电", "Low · Charging"), theme.red, theme.redSoft)
+            switch displayMode {
+            case .managed:
+                switch status.cyclePhase {
+                case .recharging:
+                    return (L10n.t(lang, "正在回充", "Recharging"), flowFg, flowSoft)
+                case .discharging:
+                    return (L10n.t(lang, "正在放电", "Discharging"), flowFg, flowSoft)
+                case .holding:
+                    if sMax >= 100 {
+                        return (L10n.t(lang, "充满 100%", "Full 100%"), flowFg, flowSoft)
+                    }
+                    if isPassthrough {
+                        return (L10n.t(lang, "外电直通", "AC Hold"), flowFg, flowSoft)
+                    }
+                    return (L10n.t(lang, "区间循环", "Range Cycle"), flowFg, flowSoft)
+                case .idle:
+                    return (L10n.t(lang, "区间循环", "Range Cycle"), flowFg, flowSoft)
                 }
-                if sMax >= 100 {
-                    return (L10n.t(lang, "满充 100%", "Full 100%"), theme.muted, theme.pill)
-                }
-                if isPassthrough {
-                    return (L10n.t(lang, "直通停充", "Passthrough"), theme.green, theme.pill)
-                }
-                return (L10n.t(lang, "区间循环", "Cycle"), theme.accent, theme.pill)
-            } else {
-                if !sNormEnabled || sNormMax >= 100 {
-                    return (L10n.t(lang, "不限 · 满充 100%", "No Limit · 100%"), theme.muted, theme.pill)
-                }
+            case .normalCeiling:
                 if status.chargeInhibitAvailable {
-                    return (L10n.t(lang, "直通停充 \(sNormMax)%", "Hold \(sNormMax)%"), theme.green, theme.greenSoft)
+                    return (L10n.t(lang, "外电直通 \(sNormMax)%", "AC Hold \(sNormMax)%"), flowFg, flowSoft)
                 }
-                return (L10n.t(lang, "限充维持 \(sNormMax)%", "Cap Hold \(sNormMax)%"), theme.amber, theme.amberSoft)
+                return (L10n.t(lang, "充电上限 \(sNormMax)%", "Limit \(sNormMax)%"), flowFg, flowSoft)
+            case .full:
+                return (L10n.t(lang, "充满 100%", "Full 100%"), flowFg, flowSoft)
+            case .off:
+                return (L10n.t(lang, "已停用", "Off"), theme.muted, theme.pill)
             }
         }()
 
@@ -747,7 +760,7 @@ struct BatteryRangeBarView: View {
                     }
                     if plugged {
                         return status.chargeInhibited
-                            ? L10n.t(lang, " · 停充维持 \(sMax)%", " · Holding \(sMax)%")
+                            ? L10n.t(lang, " · 外电直通 \(sMax)%", " · AC Hold \(sMax)%")
                             : L10n.t(lang, " · 目标 \(sMax)%", " · Target \(sMax)%")
                     }
                     if let t = timeStr { return L10n.t(lang, " · 剩余\(t)", " · \(t) left") }
@@ -755,7 +768,7 @@ struct BatteryRangeBarView: View {
                 case .discharging:
                     if let t = timeStr { return L10n.t(lang, " · 剩余\(t)", " · \(t) left") }
                     if plugged && status.adapterBlocked {
-                        return L10n.t(lang, " · 阻断至 \(sMin)%", " · Block to \(sMin)%")
+                        return L10n.t(lang, " · 放电至 \(sMin)%", " · To \(sMin)%")
                     }
                     return ""
                 case .idle:
@@ -763,10 +776,10 @@ struct BatteryRangeBarView: View {
                 }
             } else if status.normalCeilingActive {
                 if status.chargeInhibited {
-                    return L10n.t(lang, " · 停充维持 \(sNormMax)%", " · Holding \(sNormMax)%")
+                    return L10n.t(lang, " · 外电直通 \(sNormMax)%", " · AC Hold \(sNormMax)%")
                 }
                 if status.adapterBlocked {
-                    return L10n.t(lang, " · 维持 \(max(0, sNormMax - 3))~\(sNormMax)%", " · Hold \(max(0, sNormMax - 3))–\(sNormMax)%")
+                    return L10n.t(lang, " · 限充 \(max(0, sNormMax - 3))~\(sNormMax)%", " · Cap \(max(0, sNormMax - 3))–\(sNormMax)%")
                 }
             }
 
@@ -791,9 +804,7 @@ struct BatteryRangeBarView: View {
 
         let fillColor: Color = {
             if vm.isLowPowerMode { return theme.batteryFillLowPower }
-            if pct <= 20 { return theme.batteryFillRed }
-            if pct <= 80 { return theme.batteryFillNormal }
-            return theme.batteryFillGreen
+            return isChargingFlow ? theme.batteryFillGreen : theme.batteryFillRed
         }()
 
         let activeCeiling: Int = {
@@ -816,10 +827,10 @@ struct BatteryRangeBarView: View {
         let rightNotchAccent: Color = {
             if isManaged {
                 if sMax >= 100 { return theme.batteryNotchNeutral }
-                return isPassthrough ? theme.green : theme.accent
+                return flowFg
             } else {
-                if !sNormEnabled || sNormMax >= 100 { return theme.batteryNotchNeutral }
-                return status.chargeInhibitAvailable ? theme.green : theme.amber
+                if displayMode == .off || !sNormEnabled || sNormMax >= 100 { return theme.batteryNotchNeutral }
+                return flowFg
             }
         }()
 
@@ -829,7 +840,7 @@ struct BatteryRangeBarView: View {
         let rightAnim: Animation? = (rangeCtl.phase == .dragging) ? nil : modeSpring
         let isRightActive: Bool = isManaged ? (rangeCtl.active == .max) : (rangeCtl.phase == .dragging && rangeCtl.active == .normalMax)
         let isRightError: Bool = isManaged ? (rangeCtl.errorFlashThumb == .max) : (rangeCtl.errorFlashThumb == .normalMax)
-        let isRightDimmed: Bool = !isManaged && !sNormEnabled && !isRightActive
+        let isRightDimmed: Bool = !isManaged && (displayMode != .normalCeiling) && !isRightActive
 
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -895,8 +906,8 @@ struct BatteryRangeBarView: View {
                                 .frame(height: 18)
                         }
                         .help(status.normalCeilingEnabled
-                            ? L10n.t(lang, "点击临时满充至 100%", "Click to temporarily charge to 100%")
-                            : L10n.t(lang, "点击恢复上限保护 (\(sNormMax)%)", "Click to re-enable \(sNormMax)% limit"))
+                            ? L10n.t(lang, "点击切换为充满 100%", "Click to switch to Full 100%")
+                            : L10n.t(lang, "点击恢复 \(sNormMax)% 充电上限", "Click to re-enable \(sNormMax)% limit"))
                         .transition(.opacity)
                     } else if canForceDischargeNow {
                         SurfaceButton(
@@ -917,7 +928,7 @@ struct BatteryRangeBarView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "bolt.slash.fill")
                                     .font(.system(size: 9, weight: .semibold))
-                                Text(L10n.t(lang, "立即放电", "Discharge"))
+                                Text(L10n.t(lang, "立即放电", "Discharge Now"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .lineLimit(1)
                             }
@@ -925,7 +936,7 @@ struct BatteryRangeBarView: View {
                             .padding(.horizontal, 7)
                             .frame(height: 18)
                         }
-                        .help(L10n.t(lang, "跳过当前回充/保持，立即开始阻断放电", "Skip charging/holding and block AC to discharge now"))
+                        .help(L10n.t(lang, "跳过当前阶段，立即阻断外电并放电", "Skip current phase and block AC to discharge now"))
                         .transition(.opacity)
                     } else if canForceRechargeNow {
                         SurfaceButton(
@@ -946,7 +957,7 @@ struct BatteryRangeBarView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "bolt.fill")
                                     .font(.system(size: 9, weight: .semibold))
-                                Text(L10n.t(lang, "立即充电", "Charge"))
+                                Text(L10n.t(lang, "立即回充", "Recharge Now"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .lineLimit(1)
                             }
@@ -954,7 +965,7 @@ struct BatteryRangeBarView: View {
                             .padding(.horizontal, 7)
                             .frame(height: 18)
                         }
-                        .help(L10n.t(lang, "暂停当前阻断，立即回充至 \(sMax)% 后恢复区间控制", "Pause blocking and recharge to \(sMax)%, then resume range control"))
+                        .help(L10n.t(lang, "暂停当前放电，立即回充至 \(sMax)% 后继续循环", "Pause blocking and recharge to \(sMax)%, then resume cycling"))
                         .transition(.opacity)
                     } else {
                         Text(chipText)
@@ -973,8 +984,8 @@ struct BatteryRangeBarView: View {
                             id: "hint-normal-chie-cap",
                             text: L10n.t(
                                 lang,
-                                "本机无独立停充键，达到上限时通过短时阻断维持在 [上限-3%, 上限]；点击左侧标签可临时满充至 100%，或拖至 100% 放开",
-                                "This Mac lacks a dedicated charge-inhibit key, so the limit is held within [limit-3%, limit] via brief AC blocking. Click the badge to temporarily charge to 100%, or drag the slider to 100%."
+                                "本机无独立停充键，达到上限时通过短时阻断外电维持在 [上限-3%, 上限]；点击左侧标签可切换为充满 100%，或拖至 100% 放开",
+                                "This Mac lacks a dedicated charge-inhibit key, so the limit is held within [limit-3%, limit] via brief AC blocking. Click the badge to switch to Full 100%, or drag the slider to 100%."
                             ),
                             theme: theme,
                             ui: ui
@@ -1054,6 +1065,7 @@ struct BatteryRangeBarView: View {
                     reduceMotion: reduceMotion
                 )
                 .position(x: rightX, y: zoneHeight / 2.0)
+                .opacity((displayMode == .off && !isRightActive) ? 0.55 : 1.0)
                 .animation(rightAnim, value: rightX)
                 .animation(modeEase, value: isRightDimmed)
                 .animation(modeEase, value: isManaged)
@@ -1061,14 +1073,14 @@ struct BatteryRangeBarView: View {
                 if isManaged {
                     thumbAccessibilityTarget(
                         thumb: .min,
-                        label: L10n.t(lang, "低电恢复 \(sMin)%", "Low Battery Floor \(sMin)%"),
+                        label: L10n.t(lang, "循环下限 \(sMin)%", "Cycle Floor \(sMin)%"),
                         valueText: "\(sMin)%",
                         x: xMin,
                         theme: theme
                     )
                     thumbAccessibilityTarget(
                         thumb: .max,
-                        label: L10n.t(lang, "充电上限 \(sMax)%", "Upper Limit \(sMax)%"),
+                        label: L10n.t(lang, "循环上限 \(sMax)%", "Cycle Ceiling \(sMax)%"),
                         valueText: "\(sMax)%",
                         x: xMax,
                         theme: theme
@@ -1076,8 +1088,8 @@ struct BatteryRangeBarView: View {
                 } else {
                     thumbAccessibilityTarget(
                         thumb: .normalMax,
-                        label: L10n.t(lang, "正常充电上限 \(sNormMax)%", "Normal Charge Limit \(sNormMax)%"),
-                        valueText: sNormEnabled ? "\(sNormMax)%" : L10n.t(lang, "不限 (100%)", "No Limit (100%)"),
+                        label: L10n.t(lang, "充电上限 \(sNormMax)%", "Charge Limit \(sNormMax)%"),
+                        valueText: sNormEnabled ? "\(sNormMax)%" : L10n.t(lang, "充满 100%", "Full 100%"),
                         x: xNorm,
                         theme: theme
                     )
@@ -1251,7 +1263,7 @@ struct BatteryRangeBarView: View {
                     .position(x: badgeCenterX, y: 8)
             } else if !isManaged, rangeCtl.phase == .dragging && rangeCtl.active == .normalMax {
                 let badgeText = sNormMax >= 100
-                    ? L10n.t(lang, "不限 · 100%", "No Limit · 100%")
+                    ? L10n.t(lang, "充满 100%", "Full 100%")
                     : L10n.t(lang, "充电上限 \(sNormMax)%", "Limit \(sNormMax)%")
                 let badgeHalf: CGFloat = 48
                 let badgeCenterX = max(badgeHalf, min(barTotalWidth - badgeHalf, xNorm))

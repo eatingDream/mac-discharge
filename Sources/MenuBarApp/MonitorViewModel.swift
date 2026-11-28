@@ -159,7 +159,7 @@ final class MonitorViewModel: ObservableObject {
     @Published var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Published var updateState: AppUpdateState = .idle
 
-    private(set) var isPanelVisible: Bool = false
+    @Published private(set) var isPanelVisible: Bool = false
     var onBarStatusUpdated: ((PowerStatus?) -> Void)?
     let prefs: AppPreferences
 
@@ -371,37 +371,77 @@ final class MonitorViewModel: ObservableObject {
         return localizedErrorMessage(code: nil, fallback: error.localizedDescription, lang: prefs.ipcLang)
     }
 
-    func setMode(_ mode: ControlMode) {
+    func setDisplayMode(_ target: DisplayControlMode) {
         guard let st = currentStatusSnapshot, !isBusy else { return }
-        switch mode {
-        case .managed:
-            // Idempotent: clicking already-active managed mode never forces a phase jump.
-            if st.controlMode == .managed && !st.pendingRestore {
-                return
-            }
-        case .normal:
-            if st.controlMode == .normal
-                && !st.blockRequested
-                && !st.chargeTargetActive
-                && !st.pendingRestore {
-                return
-            }
+        if st.displayControlMode == target && !st.pendingRestore {
+            return
         }
-
-        isBusy = true
-        inlineNotice = nil
         let expInst = st.apiVersion >= 2 ? st.instanceId : nil
         let expRev = st.apiVersion >= 2 ? st.stateRev : nil
+
+        let req: IPCRequest
+        let errZh: String
+        let errEn: String
+        switch target {
+        case .managed:
+            req = IPCRequest(
+                command: "set_mode",
+                controlMode: .managed,
+                expectedInstanceId: expInst,
+                expectedStateRev: expRev
+            )
+            errZh = "切换区间循环失败"
+            errEn = "Failed to switch to Range Cycle"
+        case .normalCeiling:
+            let overrideNormMax: Int? = st.normalMaxBatteryPercent >= 100
+                ? AppConstants.defaultNormalMaxBatteryPercent
+                : nil
+            req = IPCRequest(
+                command: "set_mode",
+                controlMode: .normal,
+                normalMaxBatteryPercent: overrideNormMax,
+                normalCeilingEnabled: true,
+                expectedInstanceId: expInst,
+                expectedStateRev: expRev
+            )
+            errZh = "启用充电上限失败"
+            errEn = "Failed to enable Charge Limit"
+        case .full:
+            req = IPCRequest(
+                command: "set_mode",
+                controlMode: .normal,
+                normalCeilingEnabled: false,
+                expectedInstanceId: expInst,
+                expectedStateRev: expRev
+            )
+            errZh = "切换充满 100% 失败"
+            errEn = "Failed to switch to Full 100%"
+        case .off:
+            req = IPCRequest(
+                command: "set_enabled",
+                enabled: false,
+                expectedInstanceId: expInst,
+                expectedStateRev: expRev
+            )
+            errZh = "停用控电失败"
+            errEn = "Failed to turn off control"
+        }
+
+        sendControlMutation(req, defaultZh: errZh, defaultEn: errEn)
+    }
+
+    func setMode(_ mode: ControlMode) {
+        setDisplayMode(mode == .managed ? .managed : .normalCeiling)
+    }
+
+    private func sendControlMutation(_ req: IPCRequest, defaultZh: String, defaultEn: String) {
+        isBusy = true
+        inlineNotice = nil
 
         pollQueue.async { [weak self] in
             guard let self = self else { return }
             do {
-                let resp = try self.client.send(IPCRequest(
-                    command: "set_mode",
-                    controlMode: mode,
-                    expectedInstanceId: expInst,
-                    expectedStateRev: expRev
-                ))
+                let resp = try self.client.send(req)
                 DispatchQueue.main.async {
                     self.isBusy = false
                     if resp.ok {
@@ -412,7 +452,7 @@ final class MonitorViewModel: ObservableObject {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.refresh(force: true) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.refresh(force: true) }
                     } else {
-                        let msg = self.localizedResponseError(resp, defaultZh: "切换模式失败", defaultEn: "Failed to switch mode")
+                        let msg = self.localizedResponseError(resp, defaultZh: defaultZh, defaultEn: defaultEn)
                         self.inlineNotice = NoticeBanner(text: msg, tone: .error)
                         self.refresh(force: true)
                     }
@@ -460,7 +500,7 @@ final class MonitorViewModel: ObservableObject {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.refresh(force: true) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.refresh(force: true) }
                     } else {
-                        let msg = self.localizedResponseError(resp, defaultZh: "开始放电失败", defaultEn: "Failed to start discharge")
+                        let msg = self.localizedResponseError(resp, defaultZh: "立即放电失败", defaultEn: "Failed to start discharge")
                         self.inlineNotice = NoticeBanner(text: msg, tone: .error)
                         self.refresh(force: true)
                     }
@@ -508,7 +548,7 @@ final class MonitorViewModel: ObservableObject {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.refresh(force: true) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.refresh(force: true) }
                     } else {
-                        let msg = self.localizedResponseError(resp, defaultZh: "开始充电失败", defaultEn: "Failed to start charging")
+                        let msg = self.localizedResponseError(resp, defaultZh: "立即回充失败", defaultEn: "Failed to start recharge")
                         self.inlineNotice = NoticeBanner(text: msg, tone: .error)
                         self.refresh(force: true)
                     }
@@ -583,7 +623,7 @@ final class MonitorViewModel: ObservableObject {
                         }
                         completion(true, resp.status, nil)
                     } else {
-                        let msg = self.localizedResponseError(resp, defaultZh: "设置正常充电上限失败", defaultEn: "Failed to save charge limit")
+                        let msg = self.localizedResponseError(resp, defaultZh: "设置充电上限失败", defaultEn: "Failed to save charge limit")
                         completion(false, nil, msg)
                     }
                 }
@@ -624,8 +664,8 @@ final class MonitorViewModel: ObservableObject {
                     } else {
                         let msg = self.localizedResponseError(
                             resp,
-                            defaultZh: enabled ? "恢复上限保护失败" : "切换满充失败",
-                            defaultEn: enabled ? "Failed to re-enable charge limit" : "Failed to allow full charge"
+                            defaultZh: enabled ? "恢复上限保护失败" : "切换充满 100% 失败",
+                            defaultEn: enabled ? "Failed to re-enable charge limit" : "Failed to switch to Full 100%"
                         )
                         self.inlineNotice = NoticeBanner(text: msg, tone: .error)
                         self.refresh(force: true)
@@ -654,7 +694,7 @@ final class MonitorViewModel: ObservableObject {
                     if resp.ok, let updated = resp.status {
                         self.applyUpdatedStatus(updated)
                     } else {
-                        let msg = self.localizedResponseError(resp, defaultZh: "更新合盖防休眠失败", defaultEn: "Failed to update clamshell keep-awake")
+                        let msg = self.localizedResponseError(resp, defaultZh: "更新合盖保持唤醒失败", defaultEn: "Failed to update Keep Awake Closed")
                         self.inlineNotice = NoticeBanner(text: msg, tone: .error)
                     }
                 }
@@ -692,7 +732,7 @@ final class MonitorViewModel: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         inlineNotice = NoticeBanner(
-            text: prefs.t("正在恢复外接电源供电…", "Restoring AC power…"),
+            text: prefs.t("正在恢复系统默认供电…", "Restoring system default charging…"),
             tone: .info
         )
         pollQueue.async { [weak self] in

@@ -23,7 +23,7 @@ private func localizedAdapterProtocol(_ raw: String, lang: IPCLanguage) -> Strin
     case "AC":
         return "交流电源"
     case "MagSafe / AC":
-        return "MagSafe / 电源"
+        return "MagSafe 电源"
     default:
         return trimmed
     }
@@ -108,35 +108,35 @@ private func printUsage(lang: IPCLanguage) {
     let text: String
     if lang == .zh {
         text = """
-        mac-discharge — 插着电源也能精准控电或强制消耗 Mac 电池的小工具（纯用户态薄客户端）
+        mac-discharge — 面向 Apple Silicon MacBook 的区间循环放电与充电上限工具（非特权客户端）
 
         用法:
           mac-discharge status [--json] [--lang auto|zh|en]
-              查看电源连接状态、当前电量、充放电功率、温度与区间策略
+              查看适配器输入、电池充放、电池温度、整机负载与当前控电模式
 
           mac-discharge mode <managed|normal> [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake [on|off]] [--json]
-              切换「区间控制」或「正常充电」模式（已在区间控制下重复设置不会强制跳阶段）
+              切换「区间循环」(managed) 或「充电上限」(normal) 模式（已在区间循环中重复执行不会跳阶段）
 
           mac-discharge discharge [--json]
-              在区间控制下立即阻断外电并开始放电（要求当前电量 > 保护下限）
+              在区间循环中立即放电（阻断外电充入，要求当前电量 > 下限）
 
           mac-discharge recharge [--json]
-              在区间控制下立即恢复充电并回充至目标上限（要求当前电量 < 目标上限）
+              在区间循环中立即回充至上限（要求当前电量 < 上限）
 
           mac-discharge on [--min <10-80>] [--max <30-100>] [--clamshell-keep-awake [on|off]] [--json]
-              开启「插电也消耗电池」（阻断外部供电充入；区间需满足 max - min >= 20）
+              开启「区间循环」并立即放电（区间要求 max - min >= 20）
 
           mac-discharge off [--json]
-              关闭阻断、区间停充与正常充电上限，立即恢复正常插电供电/充至 100%
+              停用控电（关闭阻断、停充与充电上限），恢复系统默认充电
 
           mac-discharge full-charge [--json]
-              切回正常充电并临时允许满充至 100%（保留已保存的正常上限设定，切回 mode normal 可恢复上限）
+              切换为「充满 100%」（保留已保存的充电上限，切回 mode normal 可恢复上限）
 
           mac-discharge toggle [--json]
-              原子切换开启 / 关闭状态
+              切换开启 / 停用「区间循环」
 
           mac-discharge config [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake <on|off>] [--json]
-              修改电量区间 [min, max]（max - min >= 20）、正常充电上限（50~100%，100=不限）或合盖防休眠开关
+              修改区间 [min, max]（max - min >= 20）、充电上限（50~100%，100=充满 100%）或合盖保持唤醒开关
 
           mac-discharge upgrade [--check] [--yes] [--json]
               检查 GitHub Releases 最新版本，或校验 SHA-256 与归档安全后提权升级
@@ -149,35 +149,35 @@ private func printUsage(lang: IPCLanguage) {
         """
     } else {
         text = """
-        mac-discharge — Native macOS battery discharge & charge-limit CLI (unprivileged thin client)
+        mac-discharge — Precision battery cycling & charge-limit CLI for Apple Silicon MacBooks (unprivileged client)
 
         Usage:
           mac-discharge status [--json] [--lang auto|zh|en]
-              Show power source, battery percentage, live wattage, temperature, and range policy
+              Show adapter input, battery flow, battery temp, system load, and control policy
 
           mac-discharge mode <managed|normal> [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake [on|off]] [--json]
-              Switch between Range Control (managed) and Normal Charge (normal) idempotently
+              Switch between Range Cycle (managed) and Charge Limit (normal) idempotently
 
           mac-discharge discharge [--json]
-              Immediately block AC input and start discharging in Range Control (requires battery > min)
+              Discharge Now in Range Cycle mode (blocks AC input; requires battery > min)
 
           mac-discharge recharge [--json]
-              Immediately restore AC and recharge to the upper limit in Range Control (requires battery < max)
+              Recharge Now to upper ceiling in Range Cycle mode (requires battery < max)
 
           mac-discharge on [--min <10-80>] [--max <30-100>] [--clamshell-keep-awake [on|off]] [--json]
-              Enter Range Control and block AC input immediately (requires max - min >= 20)
+              Enter Range Cycle and block AC input immediately (requires max - min >= 20)
 
           mac-discharge off [--json]
-              Disable AC blocking, charge inhibit, and normal charge cap (allow charging to 100%)
+              Turn Off control and return to system default charging
 
           mac-discharge full-charge [--json]
-              Switch to Normal mode and temporarily allow charging to 100% (preserves saved normal limit)
+              Switch to Full 100% temporarily (preserves saved charge limit)
 
           mac-discharge toggle [--json]
-              Atomically toggle Range Control on / off
+              Atomically toggle Range Cycle on / off
 
           mac-discharge config [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake <on|off>] [--json]
-              Update range [min, max] (gap >= 20), normal charge limit (50-100; 100 = no limit), or clamshell keep-awake
+              Update Range Cycle [min, max] (gap >= 20), Charge Limit (50-100; 100 = Full 100%), or Keep Awake Closed
 
           mac-discharge upgrade [--check] [--yes] [--json]
               Check GitHub Releases or verify SHA-256 & tar safety and upgrade with sudo
@@ -235,65 +235,89 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
 
     let modeText: String
     if st.pendingRestore {
-        modeText = t(lang, "恢复中 · 正在重试恢复正常充电（待硬件回读确认）", "Restoring · retrying AC restoration (awaiting hardware read-back)")
+        modeText = t(lang, "恢复供电中 · 正在重试恢复外接供电（等待硬件回读确认）", "Restoring AC · retrying restoration (awaiting hardware read-back)")
     } else if st.batteryPercent < 0 {
-        modeText = t(lang, "状态待确认 · 无法读取可靠电池电量", "Pending · unable to read reliable battery percentage")
-    } else if st.controlMode == .normal {
-        if st.normalCeilingActive {
-            if st.chargeInhibited {
-                modeText = t(lang, "正常充电 · 已限充 \(st.normalMaxBatteryPercent)%（外电直通）", "Normal Charge · Holding \(st.normalMaxBatteryPercent)% (AC passthrough)")
-            } else if st.adapterBlocked {
-                modeText = t(lang, "正常充电 · 已限充 \(st.normalMaxBatteryPercent)%（电池维持）", "Normal Charge · Cap Hold \(st.normalMaxBatteryPercent)% (AC block)")
-            } else {
-                modeText = t(lang, "正常充电 · 已限充 \(st.normalMaxBatteryPercent)%", "Normal Charge · Capped at \(st.normalMaxBatteryPercent)%")
-            }
-        } else if pluggedIn {
-            modeText = st.isCharging
-                ? t(lang, "正常充电 · 充电中", "Normal Charge · Charging")
-                : t(lang, "正常充电 · 已插电", "Normal Charge · Plugged In")
-        } else {
-            modeText = t(lang, "正常充电 · 电池供电", "Normal Charge · On Battery")
-        }
+        modeText = t(lang, "电量待确认 · 无法读取可靠电池电量", "Battery Unknown · unable to read reliable percentage")
     } else {
-        switch st.cyclePhase {
-        case .discharging:
-            if pluggedIn {
-                modeText = st.adapterBlocked
-                    ? t(lang, "区间控制 · 已阻断", "Range Control · Blocking AC")
-                    : t(lang, "区间控制 · 阻断待确认", "Range Control · Verifying Block")
-            } else {
-                modeText = t(lang, "区间控制 · 未插电（阻断待命）", "Range Control · Unplugged (Block Standby)")
-            }
-        case .recharging:
+        switch st.displayControlMode {
+        case .off:
+            modeText = t(lang, "已停用 · 控电已停用 · 系统默认充电", "Off · Control off · System default charging")
+        case .full:
             if pluggedIn {
                 modeText = st.isCharging
-                    ? t(lang, "区间控制 · 回充中 → \(st.maxBatteryPercent)%", "Range Control · Recharging -> \(st.maxBatteryPercent)%")
-                    : t(lang, "区间控制 · 已插电（待充至 \(st.maxBatteryPercent)%）", "Range Control · Plugged In (Waiting to \(st.maxBatteryPercent)%)")
+                    ? t(lang, "充满 100% · 充电中", "Full 100% · Charging")
+                    : t(lang, "充满 100% · 外电直通", "Full 100% · On AC")
             } else {
-                modeText = t(lang, "区间控制 · 未插电（待充至 \(st.maxBatteryPercent)%）", "Range Control · Unplugged (Waiting to \(st.maxBatteryPercent)%)")
+                modeText = t(lang, "充满 100% · 电池供电", "Full 100% · On Battery")
             }
-        case .holding:
-            if st.maxBatteryPercent >= 100 {
-                if pluggedIn {
-                    modeText = st.batteryPercent >= 100
-                        ? t(lang, "区间控制 · 已充满 100%", "Range Control · Full 100%")
-                        : t(lang, "区间控制 · 已插电（目标 100%）", "Range Control · Plugged In (Target 100%)")
+        case .normalCeiling:
+            if st.normalCeilingActive {
+                if st.chargeInhibited {
+                    modeText = t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%（外电直通）", "Charge Limit · \(st.normalMaxBatteryPercent)% (AC hold)")
+                } else if st.adapterBlocked {
+                    modeText = t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%（限充维持）", "Charge Limit · \(st.normalMaxBatteryPercent)% (cap hold)")
                 } else {
-                    modeText = t(lang, "区间控制 · 电池供电（目标 100%）", "Range Control · On Battery (Target 100%)")
+                    modeText = t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%", "Charge Limit · \(st.normalMaxBatteryPercent)%")
                 }
+            } else if pluggedIn {
+                modeText = st.isCharging
+                    ? t(lang, "充电上限 · 正在充至 \(st.normalMaxBatteryPercent)%", "Charge Limit · Charging to \(st.normalMaxBatteryPercent)%")
+                    : t(lang, "充电上限 · 目标 \(st.normalMaxBatteryPercent)%", "Charge Limit · Target \(st.normalMaxBatteryPercent)%")
             } else {
-                if pluggedIn {
-                    modeText = st.chargeInhibited
-                        ? t(lang, "区间控制 · 停充维持 \(st.maxBatteryPercent)%", "Range Control · Holding \(st.maxBatteryPercent)%")
-                        : t(lang, "区间控制 · 目标 \(st.maxBatteryPercent)%", "Range Control · Target \(st.maxBatteryPercent)%")
-                } else {
-                    modeText = t(lang, "区间控制 · 电池供电（目标 \(st.maxBatteryPercent)%）", "Range Control · On Battery (Target \(st.maxBatteryPercent)%)")
-                }
+                modeText = t(lang, "充电上限 · 电池供电（目标 \(st.normalMaxBatteryPercent)%）", "Charge Limit · On Battery (target \(st.normalMaxBatteryPercent)%)")
             }
-        case .idle:
-            modeText = pluggedIn
-                ? t(lang, "正常充电 · 已插电", "Normal Charge · Plugged In")
-                : t(lang, "正常充电 · 电池供电", "Normal Charge · On Battery")
+        case .managed:
+            switch st.cyclePhase {
+            case .discharging:
+                if st.cycleTransition == "hit_ceiling" {
+                    modeText = t(
+                        lang,
+                        "区间循环中 · 达到 \(st.maxBatteryPercent)% 上限，正在放电至 \(st.minBatteryPercent)%",
+                        "Cycling · Reached \(st.maxBatteryPercent)% ceiling, discharging to \(st.minBatteryPercent)%"
+                    )
+                } else if pluggedIn {
+                    modeText = st.adapterBlocked
+                        ? t(lang, "区间循环 · 正在放电至 \(st.minBatteryPercent)%", "Range Cycle · Discharging to \(st.minBatteryPercent)%")
+                        : t(lang, "区间循环 · 阻断待确认", "Range Cycle · Verifying AC block")
+                } else {
+                    modeText = t(lang, "区间循环 · 未插电（放电至 \(st.minBatteryPercent)%）", "Range Cycle · On Battery (to \(st.minBatteryPercent)%)")
+                }
+            case .recharging:
+                if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
+                    let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
+                    modeText = t(
+                        lang,
+                        "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
+                        "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
+                    )
+                } else if pluggedIn {
+                    modeText = st.isCharging
+                        ? t(lang, "区间循环 · 正在回充至 \(st.maxBatteryPercent)%", "Range Cycle · Recharging to \(st.maxBatteryPercent)%")
+                        : t(lang, "区间循环 · 已插电，待回充至 \(st.maxBatteryPercent)%", "Range Cycle · Plugged in (waiting to \(st.maxBatteryPercent)%)")
+                } else {
+                    modeText = t(lang, "区间循环 · 未插电，待回充至 \(st.maxBatteryPercent)%", "Range Cycle · Unplugged (waiting to \(st.maxBatteryPercent)%)")
+                }
+            case .holding:
+                if st.maxBatteryPercent >= 100 {
+                    if pluggedIn {
+                        modeText = st.batteryPercent >= 100
+                            ? t(lang, "区间循环 · 已充满 100%", "Range Cycle · Full 100%")
+                            : t(lang, "区间循环 · 已插电（目标 100%）", "Range Cycle · Plugged in (target 100%)")
+                    } else {
+                        modeText = t(lang, "区间循环 · 电池供电（目标 100%）", "Range Cycle · On Battery (target 100%)")
+                    }
+                } else {
+                    if pluggedIn {
+                        modeText = st.chargeInhibited
+                            ? t(lang, "区间循环 · 外电直通保持 \(st.maxBatteryPercent)%", "Range Cycle · Holding \(st.maxBatteryPercent)% on AC")
+                            : t(lang, "区间循环 · 保持 \(st.maxBatteryPercent)%", "Range Cycle · Holding \(st.maxBatteryPercent)%")
+                    } else {
+                        modeText = t(lang, "区间循环 · 电池供电（上限 \(st.maxBatteryPercent)%）", "Range Cycle · On Battery (limit \(st.maxBatteryPercent)%)")
+                    }
+                }
+            case .idle:
+                modeText = t(lang, "控电已停用 · 系统默认充电", "Control off · System default charging")
+            }
         }
     }
 
@@ -351,22 +375,22 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
             : t(lang, "已开启（阻断时生效）", "Enabled (active while blocking)"))
         : t(lang, "已关闭", "Disabled")
     let battStr = st.batteryPercent >= 0 ? "\(st.batteryPercent)%" : t(lang, "未知", "Unknown")
-    let tempSuffix = st.batteryTempC.map { String(format: " | %.1f°C", $0) } ?? ""
+    let tempLine = st.batteryTempC.map { String(format: "%.1f°C", $0) }
     let modeLabel = ceilingModeDisplay(st.ceilingMode, lang: lang)
     let targetSuffix: String
     if st.controlMode == .managed {
         switch st.cyclePhase {
         case .recharging:
             targetSuffix = pluggedIn && st.isCharging
-                ? t(lang, " · 回充中 → \(st.maxBatteryPercent)%", " · recharging -> \(st.maxBatteryPercent)%")
+                ? t(lang, " · 回充至 \(st.maxBatteryPercent)%", " · recharging -> \(st.maxBatteryPercent)%")
                 : t(lang, " · 待充至 \(st.maxBatteryPercent)%", " · waiting to \(st.maxBatteryPercent)%")
         case .holding:
             targetSuffix = st.maxBatteryPercent >= 100
-                ? t(lang, " · 充满后用外电", " · AC after full")
-                : t(lang, " · 停充维持 \(st.maxBatteryPercent)%", " · holding \(st.maxBatteryPercent)%")
+                ? t(lang, " · 充满后外电直通", " · AC after full")
+                : t(lang, " · 保持 \(st.maxBatteryPercent)%", " · holding \(st.maxBatteryPercent)%")
         case .discharging:
             targetSuffix = pluggedIn
-                ? t(lang, " · 阻断放电中", " · discharging")
+                ? t(lang, " · 放电至 \(st.minBatteryPercent)%", " · discharging -> \(st.minBatteryPercent)%")
                 : t(lang, " · 阻断待命", " · block standby")
         case .idle:
             targetSuffix = ""
@@ -376,29 +400,34 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
     }
 
     let normalCeilingText: String
-    if st.normalMaxBatteryPercent >= 100 {
-        normalCeilingText = t(lang, "不限（100%）", "No Limit (100%)")
+    if st.controlOff {
+        normalCeilingText = t(lang, "已停用（系统默认充电）", "Off (system default charging)")
+    } else if st.normalMaxBatteryPercent >= 100 {
+        normalCeilingText = t(lang, "充满 100%", "Full 100%")
     } else if st.normalCeilingEnabled {
         normalCeilingText = st.normalCeilingActive
             ? t(lang, "\(st.normalMaxBatteryPercent)%（已开启 · 限充维持）", "\(st.normalMaxBatteryPercent)% (enabled · active)")
             : t(lang, "\(st.normalMaxBatteryPercent)%（已开启）", "\(st.normalMaxBatteryPercent)% (enabled)")
     } else {
-        normalCeilingText = t(lang, "\(st.normalMaxBatteryPercent)%（已暂停，当前允许满充至100%）", "\(st.normalMaxBatteryPercent)% (paused · allowing 100% full charge)")
+        normalCeilingText = t(lang, "\(st.normalMaxBatteryPercent)%（已暂停 · 当前充满 100%）", "\(st.normalMaxBatteryPercent)% (paused · Full 100%)")
     }
 
     print("\(t(lang, "状态", "State")): \(modeText)")
-    print("\(t(lang, "电源连接", "Power")): \(plugStateText)")
-    print("\(t(lang, "电池", "Battery")): \(battStr) | \(batteryFlow)\(tempSuffix)")
+    print("\(t(lang, "适配器输入", "Adapter Input")): \(plugStateText)")
+    print("\(t(lang, "电池充放", "Battery Flow")): \(battStr) | \(batteryFlow)")
+    if let tempStr = tempLine {
+        print("\(t(lang, "电池温度", "Battery Temp")): \(tempStr)")
+    }
     if st.systemLoadWatts > 0.1 {
-        print("\(t(lang, "整机功耗", "System Load")): \(formatWatts(st.systemLoadWatts))")
+        print("\(t(lang, "整机负载", "System Load")): \(formatWatts(st.systemLoadWatts))")
     }
     print(t(
         lang,
-        "电量区间: [\(st.minBatteryPercent)% ~ \(st.maxBatteryPercent)%]（上限模式: \(modeLabel)\(targetSuffix)）",
+        "电量区间: [\(st.minBatteryPercent)% ~ \(st.maxBatteryPercent)%]（上限策略: \(modeLabel)\(targetSuffix)）",
         "Range: [\(st.minBatteryPercent)% ~ \(st.maxBatteryPercent)%] (ceiling: \(modeLabel)\(targetSuffix))"
     ))
-    print("\(t(lang, "正常充电上限", "Normal Limit")): \(normalCeilingText)")
-    print("\(t(lang, "合盖外接屏防休眠", "Clamshell Keep-Awake")): \(clamshellText)")
+    print("\(t(lang, "充电上限", "Charge Limit")): \(normalCeilingText)")
+    print("\(t(lang, "合盖保持唤醒", "Keep Awake Closed")): \(clamshellText)")
     if let sgErr = st.sleepGuardError {
         let safeErr = localizedErrorMessage(code: nil, fallback: sgErr, lang: lang)
         print("\(t(lang, "合盖护栏警告", "SleepGuard Warning")): \(safeErr)")
@@ -420,28 +449,31 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
         print("\(t(lang, "停充硬件键", "Charge Inhibit Key")): \(st.chargeInhibitKey) (\(inhState))")
     }
     if let reason = st.autoRestoredReason {
-        let pct = st.autoRestoredAtPercent.map { "\($0)%" } ?? t(lang, "保护线", "floor")
-        let label = t(lang, "自动恢复记录", "Auto-Restore")
+        let pct = st.autoRestoredAtPercent.map { "\($0)%" } ?? t(lang, "下限", "floor")
         switch reason {
         case "low_battery_floor":
-            print("\(label): \(t(lang, "电量降至 \(pct) 时已自动恢复正常充电", "Restored charging automatically at \(pct)"))")
+            if st.controlMode == .managed {
+                print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, recharging to \(st.maxBatteryPercent)%"))")
+            } else {
+                print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "触达 \(pct) 下限，已恢复充电", "Hit \(pct) floor, charging restored"))")
+            }
         case "cold_boot_low_margin":
-            print("\(label): \(t(lang, "重启电量接近下限，已保护性转入回充", "Near floor after reboot; safely recharging"))")
+            print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 重启后电量接近下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Near floor after reboot, recharging to \(st.maxBatteryPercent)%"))")
         case "battery_unreadable":
-            print("\(label): \(t(lang, "无法读取可靠电量，已安全恢复正常充电", "Battery reading unavailable; restored charging safely"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "无法读取可靠电量，已安全恢复供电", "Battery reading unavailable; restored AC safely"))")
         case "thermal_safety":
-            print("\(label): \(t(lang, "触发过温保护（电池 >= 45°C、传感器异常或合盖高热），已安全恢复供电", "Thermal safety cutoff triggered (battery >= 45°C, sensor fault, or clamshell serious thermal state); restored charging safely"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "高温保护介入 · 已暂停放电并恢复供电（降至 41°C 以下可恢复）", "Thermal guard active · Discharging paused (cools to <= 41°C to resume)"))")
         case "sleep_guard_failed":
-            print("\(label): \(t(lang, "合盖防休眠失效，已安全恢复正常充电", "Clamshell sleep guard failed; restored charging safely"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "合盖保持唤醒失效，已暂停放电并恢复供电", "Keep Awake Closed guard failed; discharging paused"))")
         case "external_sleep_restored":
-            print("\(label): \(t(lang, "检测到外部恢复系统休眠设置，已安全恢复正常充电", "External tool restored system sleep settings; restored charging safely"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "检测到外部恢复系统休眠设置，已暂停放电并恢复供电", "External tool restored system sleep; discharging paused"))")
         case "corrupt_runtime_state_safe_restore":
-            print("\(label): \(t(lang, "运行状态文件损坏，已安全重置为正常充电", "Corrupt runtime state; safely reset to Normal Charge"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "运行状态文件损坏，已安全重置为默认供电", "Corrupt runtime state; safely reset to default charging"))")
         case "corrupt_handoff_safe_restore":
-            print("\(label): \(t(lang, "交接状态文件损坏，已安全恢复正常充电", "Corrupt handoff state; restored charging safely"))")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(t(lang, "交接状态文件损坏，已安全恢复供电", "Corrupt handoff state; restored charging safely"))")
         default:
             let safeReason = localizedErrorMessage(code: nil, fallback: reason, lang: lang)
-            print("\(label): \(safeReason)")
+            print("\(t(lang, "安全保护", "Safety Guard")): \(safeReason)")
         }
     }
 }

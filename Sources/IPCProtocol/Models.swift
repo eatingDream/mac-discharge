@@ -1,7 +1,7 @@
 import Foundation
 
 public enum BuildVersion {
-    public static let version = "2.0.0"
+    public static let version = "2.0.1"
     public static let apiVersion = 2
 }
 
@@ -258,6 +258,18 @@ public enum CyclePhase: String, Codable, Equatable {
     case holding
 }
 
+public enum DisplayControlMode: String, Codable, Equatable {
+    case managed
+    case normalCeiling
+    case full
+    case off
+}
+
+public enum PhysicalPowerFlow: String, Equatable {
+    case chargingOrHoldingAC
+    case dischargingOrBlocked
+}
+
 public struct PowerStatus: Codable, Equatable {
     public var apiVersion: Int
     public var daemonRunning: Bool
@@ -303,6 +315,8 @@ public struct PowerStatus: Codable, Equatable {
     public var normalMaxBatteryPercent: Int
     public var normalCeilingEnabled: Bool
     public var normalCeilingActive: Bool
+    public var controlOff: Bool
+    public var cycleTransition: String?
     public var clamshellKeepAwake: Bool
     public var sleepDisabledActive: Bool
     public var sleepGuardHeldByUs: Bool
@@ -335,6 +349,8 @@ public struct PowerStatus: Codable, Equatable {
         chargeTargetActive: Bool = false,
         normalCeilingEnabled: Bool = false,
         normalCeilingActive: Bool = false,
+        controlOff: Bool = false,
+        cycleTransition: String? = nil,
         telemetry: PowerTelemetry,
         config: AppConfig,
         sleepDisabledActive: Bool,
@@ -417,6 +433,8 @@ public struct PowerStatus: Codable, Equatable {
         self.normalMaxBatteryPercent = config.normalMaxBatteryPercent
         self.normalCeilingEnabled = normalCeilingEnabled
         self.normalCeilingActive = normalCeilingActive
+        self.controlOff = controlOff
+        self.cycleTransition = cycleTransition
         self.clamshellKeepAwake = config.clamshellKeepAwake
         self.sleepDisabledActive = sleepDisabledActive
         self.sleepGuardHeldByUs = sleepGuardHeldByUs
@@ -497,6 +515,8 @@ public struct PowerStatus: Codable, Equatable {
         self.normalMaxBatteryPercent = try c.decodeIfPresent(Int.self, forKey: .normalMaxBatteryPercent) ?? defaultNormalMax
         self.normalCeilingEnabled = try c.decodeIfPresent(Bool.self, forKey: .normalCeilingEnabled) ?? false
         self.normalCeilingActive = try c.decodeIfPresent(Bool.self, forKey: .normalCeilingActive) ?? false
+        self.controlOff = try c.decodeIfPresent(Bool.self, forKey: .controlOff) ?? false
+        self.cycleTransition = try c.decodeIfPresent(String.self, forKey: .cycleTransition)
         self.ceilingMode = try c.decodeIfPresent(String.self, forKey: .ceilingMode) ?? Self.computeCeilingMode(
             maxBatteryPercent: self.maxBatteryPercent,
             chargeInhibitAvailable: self.chargeInhibitAvailable
@@ -514,6 +534,29 @@ public struct PowerStatus: Codable, Equatable {
 
     public var isPhysicallyPluggedInHint: Bool {
         return physicallyPluggedIn || externalConnected || rawExternalConnected || acPresentFlag || acPort > 0
+    }
+
+    public var displayControlMode: DisplayControlMode {
+        if controlMode == .managed {
+            return .managed
+        }
+        if controlOff {
+            return .off
+        }
+        if normalCeilingEnabled && normalMaxBatteryPercent < 100 {
+            return .normalCeiling
+        }
+        return .full
+    }
+
+    public var physicalPowerFlow: PhysicalPowerFlow {
+        if adapterBlocked || batteryWatts <= -0.05 {
+            return .dischargingOrBlocked
+        }
+        if isCharging || (isPhysicallyPluggedInHint && !(controlMode == .managed && cyclePhase == .discharging)) {
+            return .chargingOrHoldingAC
+        }
+        return .dischargingOrBlocked
     }
 }
 

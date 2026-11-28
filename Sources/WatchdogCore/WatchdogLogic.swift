@@ -42,6 +42,7 @@ public struct UpgradeHandoffState: Codable, Equatable {
     public var controlMode: ControlMode?
     public var cyclePhase: CyclePhase?
     public var normalCeilingEnabled: Bool?
+    public var controlOff: Bool?
 
     public init(
         bootUUID: String,
@@ -49,7 +50,8 @@ public struct UpgradeHandoffState: Codable, Equatable {
         uptimeDeadline: Double,
         controlMode: ControlMode? = nil,
         cyclePhase: CyclePhase? = nil,
-        normalCeilingEnabled: Bool? = nil
+        normalCeilingEnabled: Bool? = nil,
+        controlOff: Bool? = nil
     ) {
         self.bootUUID = bootUUID
         self.blockRequested = blockRequested
@@ -57,6 +59,7 @@ public struct UpgradeHandoffState: Codable, Equatable {
         self.controlMode = controlMode
         self.cyclePhase = cyclePhase
         self.normalCeilingEnabled = normalCeilingEnabled
+        self.controlOff = controlOff
     }
 }
 
@@ -108,6 +111,8 @@ public struct RuntimeState: Codable, Equatable {
     public var cyclePhase: CyclePhase
     public var pendingRestore: Bool
     public var normalCeilingEnabled: Bool
+    public var controlOff: Bool
+    public var cycleTransition: String?
     public var autoRestoredReason: String?
     public var autoRestoredAtPercent: Int?
     public var autoRestoredAtISO: String?
@@ -119,6 +124,8 @@ public struct RuntimeState: Codable, Equatable {
         cyclePhase: CyclePhase = .idle,
         pendingRestore: Bool = false,
         normalCeilingEnabled: Bool = true,
+        controlOff: Bool = false,
+        cycleTransition: String? = nil,
         autoRestoredReason: String? = nil,
         autoRestoredAtPercent: Int? = nil,
         autoRestoredAtISO: String? = nil,
@@ -129,6 +136,8 @@ public struct RuntimeState: Codable, Equatable {
         self.cyclePhase = cyclePhase
         self.pendingRestore = pendingRestore
         self.normalCeilingEnabled = normalCeilingEnabled
+        self.controlOff = controlOff
+        self.cycleTransition = cycleTransition
         self.autoRestoredReason = autoRestoredReason
         self.autoRestoredAtPercent = autoRestoredAtPercent
         self.autoRestoredAtISO = autoRestoredAtISO
@@ -142,6 +151,8 @@ public struct RuntimeState: Codable, Equatable {
         self.cyclePhase = try c.decode(CyclePhase.self, forKey: .cyclePhase)
         self.pendingRestore = try c.decode(Bool.self, forKey: .pendingRestore)
         self.normalCeilingEnabled = try c.decodeIfPresent(Bool.self, forKey: .normalCeilingEnabled) ?? true
+        self.controlOff = try c.decodeIfPresent(Bool.self, forKey: .controlOff) ?? false
+        self.cycleTransition = try c.decodeIfPresent(String.self, forKey: .cycleTransition)
         self.autoRestoredReason = try c.decodeIfPresent(String.self, forKey: .autoRestoredReason)
         self.autoRestoredAtPercent = try c.decodeIfPresent(Int.self, forKey: .autoRestoredAtPercent)
         self.autoRestoredAtISO = try c.decodeIfPresent(String.self, forKey: .autoRestoredAtISO)
@@ -403,6 +414,8 @@ public final class DischargeController {
     private var pendingRestore: Bool = false
     private var normalCeilingEnabled: Bool = true
     private var normalCeilingActive: Bool = false
+    private var controlOff: Bool = false
+    private var cycleTransition: String? = nil
     private var lastNormalChieToggleUptime: TimeInterval? = nil
     private var shuttingDown: Bool = false
     private var frozenForLifecycle: Bool = false
@@ -534,6 +547,8 @@ public final class DischargeController {
                 : "corrupt_handoff_safe_restore"
             normalCeilingEnabled = false
             normalCeilingActive = false
+            controlOff = true
+            cycleTransition = nil
             lastNormalChieToggleUptime = nil
             enterPendingRestoreLocked(
                 targetMode: .normal,
@@ -558,6 +573,8 @@ public final class DischargeController {
             }
             normalCeilingEnabled = saved.normalCeilingEnabled && (config.normalMaxBatteryPercent < 100)
             normalCeilingActive = false
+            controlOff = (saved.controlMode == .normal) ? saved.controlOff : false
+            cycleTransition = (saved.controlMode == .managed) ? saved.cycleTransition : nil
             lastNormalChieToggleUptime = nil
 
             // Persisted pendingRestore has highest priority over phase and hot-upgrade handoff.
@@ -676,6 +693,8 @@ public final class DischargeController {
         if validHotUpgrade, let h = handoff {
             normalCeilingEnabled = (h.normalCeilingEnabled ?? true) && (config.normalMaxBatteryPercent < 100)
             normalCeilingActive = false
+            controlOff = (h.controlMode == .normal) ? (h.controlOff ?? false) : false
+            cycleTransition = nil
             lastNormalChieToggleUptime = nil
             if let hm = h.controlMode {
                 if hm == .managed && (h.cyclePhase == .discharging || h.blockRequested) {
@@ -743,6 +762,8 @@ public final class DischargeController {
         cyclePhase = .idle
         normalCeilingEnabled = (config.normalMaxBatteryPercent < 100)
         normalCeilingActive = false
+        controlOff = false
+        cycleTransition = nil
         lastNormalChieToggleUptime = nil
         if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
             enterPendingRestoreLocked(
@@ -904,6 +925,7 @@ public final class DischargeController {
         controlMode = .managed
         cyclePhase = .recharging
         normalCeilingActive = false
+        controlOff = false
         clearAutoRestoreRecordLocked()
 
         if needsRestore {
@@ -1037,12 +1059,17 @@ public final class DischargeController {
             config = candidate
         }
         let normalEnabledChanged = (self.normalCeilingEnabled != targetNormalCeilingEnabled)
+        if normalMaxBatteryPercent != nil || normalCeilingEnabled != nil {
+            self.controlOff = false
+        }
         if normalEnabledChanged {
             self.normalCeilingEnabled = targetNormalCeilingEnabled
             if !targetNormalCeilingEnabled {
                 self.normalCeilingActive = false
                 self.lastNormalChieToggleUptime = nil
             }
+            persistRuntimeStateLocked()
+        } else if normalMaxBatteryPercent != nil || normalCeilingEnabled != nil {
             persistRuntimeStateLocked()
         }
         bumpRevLocked()
@@ -1071,6 +1098,7 @@ public final class DischargeController {
                     }
                 }
                 cyclePhase = .recharging
+                cycleTransition = nil
                 persistRuntimeStateLocked()
                 bumpRevLocked()
             } else if config.maxBatteryPercent >= 100 && telem.chargeInhibited {
@@ -1133,7 +1161,8 @@ public final class DischargeController {
             uptimeDeadline: deadline,
             controlMode: controlMode,
             cyclePhase: cyclePhase,
-            normalCeilingEnabled: normalCeilingEnabled
+            normalCeilingEnabled: normalCeilingEnabled,
+            controlOff: controlOff
         )
         persistRuntimeStateLocked()
         try handoffStore.write(state)
@@ -1161,6 +1190,7 @@ public final class DischargeController {
         cyclePhase = .idle
         normalCeilingEnabled = false
         normalCeilingActive = false
+        controlOff = true
         lastNormalChieToggleUptime = nil
         clearAutoRestoreRecordLocked()
         handoffStore.clear()
@@ -1364,6 +1394,7 @@ public final class DischargeController {
         autoRestoredReason = nil
         autoRestoredAtPercent = nil
         autoRestoredAtISO = nil
+        cycleTransition = nil
     }
 
     private func persistRuntimeStateLocked() {
@@ -1373,6 +1404,8 @@ public final class DischargeController {
             cyclePhase: cyclePhase,
             pendingRestore: pendingRestore,
             normalCeilingEnabled: normalCeilingEnabled,
+            controlOff: controlOff,
+            cycleTransition: cycleTransition,
             autoRestoredReason: autoRestoredReason,
             autoRestoredAtPercent: autoRestoredAtPercent,
             autoRestoredAtISO: autoRestoredAtISO,
@@ -1723,6 +1756,7 @@ public final class DischargeController {
             }
             controlMode = .managed
             cyclePhase = .discharging
+            controlOff = false
             pendingRestore = false
             clearAutoRestoreRecordLocked()
             persistRuntimeStateLocked()
@@ -1801,6 +1835,7 @@ public final class DischargeController {
         controlMode = .managed
         cyclePhase = .discharging
         normalCeilingActive = false
+        controlOff = false
         pendingRestore = false
         clearAutoRestoreRecordLocked()
         persistRuntimeStateLocked()
@@ -1817,6 +1852,7 @@ public final class DischargeController {
         cyclePhase = .idle
         normalCeilingEnabled = false
         normalCeilingActive = false
+        controlOff = true
         lastNormalChieToggleUptime = nil
         clearAutoRestoreRecordLocked()
         pendingRestore = true
@@ -1900,6 +1936,7 @@ public final class DischargeController {
             cyclePhase = .idle
             normalCeilingEnabled = effectiveEnabled
             normalCeilingActive = true
+            controlOff = false
             pendingRestore = false
             clearAutoRestoreRecordLocked()
             persistRuntimeStateLocked()
@@ -1988,6 +2025,7 @@ public final class DischargeController {
             cyclePhase = .idle
             normalCeilingEnabled = effectiveEnabled
             normalCeilingActive = true
+            controlOff = false
             lastNormalChieToggleUptime = uptimeProvider()
             pendingRestore = false
             clearAutoRestoreRecordLocked()
@@ -2000,6 +2038,7 @@ public final class DischargeController {
         cyclePhase = .idle
         normalCeilingEnabled = effectiveEnabled
         normalCeilingActive = false
+        controlOff = false
         lastNormalChieToggleUptime = nil
         clearAutoRestoreRecordLocked()
 
@@ -2120,6 +2159,7 @@ public final class DischargeController {
                 try enterDischargingLocked(telem: telem)
             } else {
                 normalCeilingActive = false
+                controlOff = false
                 let needsRestore = telem.adapterBlocked || telem.chargeInhibited || sleepGuard.isHeld || sleepGuard.hasPendingSnapshot
                 if needsRestore {
                     enterPendingRestoreLocked(
@@ -2281,6 +2321,7 @@ public final class DischargeController {
 
                 controlMode = .managed
                 cyclePhase = .recharging
+                cycleTransition = "hit_floor"
                 autoRestoredReason = "low_battery_floor"
                 autoRestoredAtPercent = telem.batteryPercent
                 autoRestoredAtISO = isoFormatter.string(from: nowProvider())
@@ -2494,6 +2535,7 @@ public final class DischargeController {
 
                 if !telem.physicallyPluggedIn {
                     cyclePhase = .discharging
+                    cycleTransition = "hit_ceiling"
                     persistRuntimeStateLocked()
                     bumpRevLocked()
                     return .cycledToDischarge(percent: telem.batteryPercent)
@@ -2521,6 +2563,7 @@ public final class DischargeController {
                 do {
                     try hardware.setAdapterBlocked(true)
                     cyclePhase = .discharging
+                    cycleTransition = "hit_ceiling"
                     pendingRestore = false
                     persistRuntimeStateLocked()
                     bumpRevLocked()
@@ -2610,6 +2653,7 @@ public final class DischargeController {
                     }
                 }
                 cyclePhase = .recharging
+                cycleTransition = nil
                 persistRuntimeStateLocked()
                 bumpRevLocked()
                 return .resumedCeilingCharge
@@ -2629,6 +2673,7 @@ public final class DischargeController {
 
             if telem.smcAvailable {
                 cyclePhase = .recharging
+                cycleTransition = nil
                 persistRuntimeStateLocked()
                 bumpRevLocked()
             }
@@ -2994,6 +3039,8 @@ public final class DischargeController {
             pendingRestore: pendingRestore,
             normalCeilingEnabled: normalCeilingEnabled,
             normalCeilingActive: (controlMode == .normal && normalCeilingActive),
+            controlOff: (controlMode == .normal && controlOff),
+            cycleTransition: (controlMode == .managed ? cycleTransition : nil),
             telemetry: telem,
             config: config,
             sleepDisabledActive: sleepGuard.currentSleepDisabled,

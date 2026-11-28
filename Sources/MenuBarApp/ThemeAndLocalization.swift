@@ -72,7 +72,7 @@ enum L10n {
         case "AC":
             return "交流电源"
         case "MagSafe / AC":
-            return "MagSafe / 电源"
+            return "MagSafe 电源"
         default:
             return trimmed
         }
@@ -174,19 +174,19 @@ struct ThemePalette {
         faint: Color(red: 0.518, green: 0.518, blue: 0.561),               // #84848f
         accent: Color(red: 0.647, green: 0.706, blue: 0.988),              // #a5b4fc
         accentSoft: Color(red: 0.169, green: 0.173, blue: 0.278),          // #2b2c47
-        green: Color(red: 0.435, green: 0.851, blue: 0.608),               // #6fd99b
-        greenSoft: Color(red: 0.118, green: 0.227, blue: 0.169),           // #1e3a2b
-        red: Color(red: 0.949, green: 0.545, blue: 0.510),                 // #f28b82
-        redSoft: Color(red: 0.271, green: 0.153, blue: 0.165),             // #45272a
+        green: Color(red: 0.204, green: 0.827, blue: 0.600),               // #34d399
+        greenSoft: Color(red: 0.082, green: 0.216, blue: 0.165),           // #15372a
+        red: Color(red: 0.973, green: 0.443, blue: 0.443),                 // #f87171
+        redSoft: Color(red: 0.275, green: 0.129, blue: 0.141),             // #462124
         amber: Color(red: 0.949, green: 0.710, blue: 0.267),               // #f2b544
         amberSoft: Color(red: 0.247, green: 0.196, blue: 0.125),           // #3f3220
         batteryTrough: Color(red: 0.086, green: 0.086, blue: 0.102),       // #16161a
         batteryShellStroke: Color.white.opacity(0.16),
         batteryNub: Color.white.opacity(0.22),
         batteryFillLowPower: Color(red: 0.96, green: 0.78, blue: 0.24),    // #f5c73d
-        batteryFillRed: Color(red: 0.94, green: 0.38, blue: 0.35),         // #f06159
+        batteryFillRed: Color(red: 0.973, green: 0.443, blue: 0.443),      // #f87171
         batteryFillNormal: Color(red: 0.93, green: 0.93, blue: 0.95),      // #ededf2
-        batteryFillGreen: Color(red: 0.34, green: 0.84, blue: 0.54),       // #57d68a
+        batteryFillGreen: Color(red: 0.204, green: 0.827, blue: 0.600),    // #34d399
         batteryCapsuleFill: Color(red: 0.96, green: 0.96, blue: 0.98),
         batteryCapsuleStroke: Color.clear,
         batteryCapsuleShadowActive: Color.black.opacity(0.72),
@@ -226,19 +226,19 @@ struct ThemePalette {
         faint: Color(red: 0.537, green: 0.545, blue: 0.596),               // #898b98
         accent: Color(red: 0.310, green: 0.365, blue: 0.847),              // #4f5dd8
         accentSoft: Color(red: 0.914, green: 0.925, blue: 0.996),          // #e9ecfe
-        green: Color(red: 0.094, green: 0.596, blue: 0.322),               // #189852
-        greenSoft: Color(red: 0.894, green: 0.973, blue: 0.929),           // #e4f8ed
-        red: Color(red: 0.835, green: 0.220, blue: 0.196),                 // #d53832
-        redSoft: Color(red: 0.992, green: 0.914, blue: 0.910),             // #fde9e8
+        green: Color(red: 0.020, green: 0.588, blue: 0.412),               // #059669
+        greenSoft: Color(red: 0.882, green: 0.976, blue: 0.941),           // #e1f9f0
+        red: Color(red: 0.863, green: 0.149, blue: 0.149),                 // #dc2626
+        redSoft: Color(red: 0.996, green: 0.910, blue: 0.910),             // #fee8e8
         amber: Color(red: 0.725, green: 0.451, blue: 0.000),               // #b97300
         amberSoft: Color(red: 0.996, green: 0.953, blue: 0.863),           // #fef3dc
         batteryTrough: Color(red: 0.902, green: 0.906, blue: 0.929),       // #e6e7ed
         batteryShellStroke: Color.black.opacity(0.16),
         batteryNub: Color.black.opacity(0.24),
         batteryFillLowPower: Color(red: 0.88, green: 0.65, blue: 0.04),    // #e0a60a
-        batteryFillRed: Color(red: 0.89, green: 0.27, blue: 0.24),         // #e3453d
+        batteryFillRed: Color(red: 0.863, green: 0.149, blue: 0.149),      // #dc2626
         batteryFillNormal: Color(red: 0.18, green: 0.19, blue: 0.23),      // #2e303b (native macOS Light battery dark ink)
-        batteryFillGreen: Color(red: 0.16, green: 0.71, blue: 0.39),       // #29b563
+        batteryFillGreen: Color(red: 0.020, green: 0.588, blue: 0.412),    // #059669
         batteryCapsuleFill: Color.white,
         batteryCapsuleStroke: Color.black.opacity(0.22),
         batteryCapsuleShadowActive: Color.black.opacity(0.30),
