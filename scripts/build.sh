@@ -22,14 +22,12 @@ ICON_CACHE="$BUILD_DIR/AppIcon.icns"
 STAGE_ICONSET=""
 ICON_TMP=""
 cleanup() {
-    local rc=$?
     if [[ -n "$STAGE_ICONSET" && -d "$STAGE_ICONSET" ]]; then
         rm -rf "$STAGE_ICONSET" || true
     fi
     if [[ -n "$ICON_TMP" && -f "$ICON_TMP" ]]; then
         rm -f "$ICON_TMP" || true
     fi
-    return "$rc"
 }
 trap cleanup EXIT
 
@@ -44,7 +42,7 @@ fi
 SWIFT_ARGS=(
     -c release
     --arch arm64
-    "${SWIFT_BUILD_SYS_ARGS[@]}"
+    ${SWIFT_BUILD_SYS_ARGS[@]+"${SWIFT_BUILD_SYS_ARGS[@]}"}
     -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=."
     -Xswiftc -debug-prefix-map -Xswiftc "$ROOT_DIR=."
     -Xcc "-ffile-prefix-map=$ROOT_DIR=."
@@ -52,7 +50,7 @@ SWIFT_ARGS=(
 )
 
 swift build --package-path "$ROOT_DIR" "${SWIFT_ARGS[@]}"
-SWIFT_BIN_DIR="$(swift build --package-path "$ROOT_DIR" --arch arm64 -c release "${SWIFT_BUILD_SYS_ARGS[@]}" --show-bin-path)"
+SWIFT_BIN_DIR="$(swift build --package-path "$ROOT_DIR" --arch arm64 -c release ${SWIFT_BUILD_SYS_ARGS[@]+"${SWIFT_BUILD_SYS_ARGS[@]}"} --show-bin-path)"
 if [[ ! -d "$SWIFT_BIN_DIR" ]]; then
     SWIFT_BIN_DIR="$ROOT_DIR/.build/release"
 fi

@@ -712,10 +712,10 @@ public enum ReleaseUpdater {
             if [[ -L /var/log/mac-discharge-upgrade.log ]]; then
                 rm -f /var/log/mac-discharge-upgrade.log
             fi
-            /bin/bash "$STAGE_ROOT/pkg/scripts/install.sh" "${INSTALL_ARGS[@]}" >/var/log/mac-discharge-upgrade.log 2>&1
+            /bin/bash "$STAGE_ROOT/pkg/scripts/install.sh" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} >/var/log/mac-discharge-upgrade.log 2>&1
             """
             : """
-            /bin/bash "$STAGE_ROOT/pkg/scripts/install.sh" "${INSTALL_ARGS[@]}"
+            /bin/bash "$STAGE_ROOT/pkg/scripts/install.sh" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}
             """
 
         return """
