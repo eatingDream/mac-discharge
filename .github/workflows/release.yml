@@ -58,7 +58,7 @@ jobs:
             fi
             extra=()
             if [[ "$TAG" == *-* ]]; then extra=(--prerelease); fi
-            gh release create "$TAG" --title "$TAG" "${extra[@]}" "${notes[@]}"
+            gh release create "$TAG" --title "$TAG" ${extra[@]+"${extra[@]}"} "${notes[@]}"
           fi
 
   build-macos:
