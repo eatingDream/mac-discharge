@@ -47,6 +47,11 @@ typedef struct {
     bool battery_temp_valid;    // true iff verified sensor is in [10.0, 85.0] °C
     bool battery_temp_fault;    // true iff sensor reported out-of-range (<10.0 or >85.0 °C) or fault
     bool clamshell_closed;      // true iff IOPMrootDomain AppleClamshellState is true
+
+    int32_t design_capacity_mah;    // 0 if unavailable
+    int32_t nominal_capacity_mah;   // 0 if unavailable
+    int32_t raw_max_capacity_mah;   // 0 if unavailable
+    int32_t cycle_count;            // -1 if unavailable
 } smc_telemetry_t;
 
 int smc_open(smc_handle_t *out_handle);

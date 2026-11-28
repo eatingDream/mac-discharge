@@ -64,7 +64,7 @@ jobs:
   build-macos:
     name: Build & package macOS arm64 tarball
     needs: ensure-release
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: read
     env:

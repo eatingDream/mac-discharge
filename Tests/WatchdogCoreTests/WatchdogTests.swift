@@ -1597,8 +1597,61 @@ private enum WatchdogTestCases {
         if let tempC = t1.batteryTempC {
             check(tempC >= 10.0 && tempC <= 85.0, "live battery temperature in [10, 85] °C (\(tempC) °C)")
         }
+        if let design = t1.designCapacityMAh {
+            check(design > 0, "designCapacityMAh must be positive when present")
+        }
         check(!hasCJK(t1.adapterProtocol), "adapterProtocol must be pure ASCII (\(t1.adapterProtocol))")
         check(hw.currentBootUUID() != nil, "kern.bootsessionuuid must be readable")
+    }
+
+    static func batteryHealthCalculationAndCodableBackwardsCompat() throws {
+        let health = PowerStatus.computeBatteryHealth(
+            designCapacityMAh: 6075,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212
+        )
+        check(health.systemHealthPercent == 88, "systemHealthPercent rounds 5362/6075 to 88%")
+        check(health.rawHealthPercent == 85.8, "rawHealthPercent rounds 5212/6075 to 85.8%")
+
+        let missingDesign = PowerStatus.computeBatteryHealth(
+            designCapacityMAh: nil,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212
+        )
+        check(missingDesign.systemHealthPercent == nil && missingDesign.rawHealthPercent == nil, "missing design capacity yields nil health")
+
+        let telem = PowerTelemetry(
+            batteryPercent: 80,
+            designCapacityMAh: 6075,
+            nominalCapacityMAh: 5362,
+            rawMaxCapacityMAh: 5212,
+            cycleCount: 340
+        )
+        let status = PowerStatus(
+            daemonRunning: true,
+            telemetry: telem,
+            config: AppConfig(),
+            sleepDisabledActive: false,
+            sleepGuardHeldByUs: false
+        )
+        check(status.systemHealthPercent == 88, "PowerStatus populates systemHealthPercent")
+        check(status.rawHealthPercent == 85.8, "PowerStatus populates rawHealthPercent")
+        check(status.cycleCount == 340, "PowerStatus populates cycleCount")
+
+        let encoded = try JSONEncoder().encode(status)
+        let decoded = try JSONDecoder().decode(PowerStatus.self, from: encoded)
+        check(decoded.designCapacityMAh == 6075, "round-trip designCapacityMAh")
+        check(decoded.nominalCapacityMAh == 5362, "round-trip nominalCapacityMAh")
+        check(decoded.rawMaxCapacityMAh == 5212, "round-trip rawMaxCapacityMAh")
+        check(decoded.cycleCount == 340, "round-trip cycleCount")
+        check(decoded.systemHealthPercent == 88, "round-trip systemHealthPercent")
+        check(decoded.rawHealthPercent == 85.8, "round-trip rawHealthPercent")
+
+        let legacyJSON = """
+        {"daemonRunning":true,"batteryPercent":75,"externalConnected":true,"isCharging":false}
+        """.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(PowerStatus.self, from: legacyJSON)
+        check(legacyDecoded.systemHealthPercent == nil && legacyDecoded.rawHealthPercent == nil, "legacy JSON decodes cleanly with nil health")
     }
 }
 
@@ -1625,6 +1678,7 @@ final class WatchdogTests: XCTestCase {
     func testReleaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
     func testReleaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     func testFourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
+    func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1651,6 +1705,7 @@ struct WatchdogTests {
     @Test func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
     @Test func releaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     @Test func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
+    @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

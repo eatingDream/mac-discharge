@@ -249,9 +249,15 @@ struct ThemePalette {
     )
 }
 
+enum HighImpactAction: String, CaseIterable, Equatable {
+    case dischargeNow = "discharge_now"
+    case off = "off"
+}
+
 final class AppPreferences: ObservableObject {
     private static let appearanceKey = "com.macdischarge.appearance"
     private static let languageKey = "com.macdischarge.language"
+    private static let dismissedConfirmsKey = "md.dismissedConfirms"
 
     @Published var appearance: AppAppearance {
         didSet {
@@ -270,6 +276,7 @@ final class AppPreferences: ObservableObject {
     }
 
     @Published var systemIsDark: Bool
+    @Published private(set) var dismissedConfirms: Set<String>
 
     var onAppearanceChanged: ((AppAppearance) -> Void)?
     var onLanguageChanged: ((AppLanguage) -> Void)?
@@ -301,14 +308,25 @@ final class AppPreferences: ObservableObject {
         L10n.t(lang, zh, en)
     }
 
+    func isConfirmDismissed(_ action: HighImpactAction) -> Bool {
+        dismissedConfirms.contains(action.rawValue)
+    }
+
+    func dismissConfirm(_ action: HighImpactAction) {
+        guard dismissedConfirms.insert(action.rawValue).inserted else { return }
+        UserDefaults.standard.set(Array(dismissedConfirms).sorted(), forKey: Self.dismissedConfirmsKey)
+    }
+
     init() {
         let savedApp = UserDefaults.standard.string(forKey: Self.appearanceKey)
             .flatMap(AppAppearance.init(rawValue:)) ?? .system
         let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
             .flatMap(AppLanguage.init(rawValue:)) ?? .system
+        let savedDismissed = UserDefaults.standard.stringArray(forKey: Self.dismissedConfirmsKey) ?? []
         self.appearance = savedApp
         self.language = savedLang
         self.systemIsDark = Self.detectSystemIsDark()
+        self.dismissedConfirms = Set(savedDismissed)
 
         appearanceKVO = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {

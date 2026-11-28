@@ -895,6 +895,7 @@ struct BatteryRangeBarView: View {
                             disabled: vm.isBusy,
                             action: {
                                 rangeCtl.cancelDrag()
+                                ui.clearPendingConfirm()
                                 vm.setNormalCeilingEnabled(!status.normalCeilingEnabled)
                             }
                         ) {
@@ -922,7 +923,12 @@ struct BatteryRangeBarView: View {
                             disabled: vm.isBusy,
                             action: {
                                 rangeCtl.cancelDrag()
-                                vm.forceDischarge()
+                                if prefs.isConfirmDismissed(.dischargeNow) {
+                                    ui.clearPendingConfirm()
+                                    vm.forceDischarge()
+                                } else {
+                                    ui.requestConfirm(.dischargeNow)
+                                }
                             }
                         ) {
                             HStack(spacing: 3) {
@@ -951,6 +957,7 @@ struct BatteryRangeBarView: View {
                             disabled: vm.isBusy,
                             action: {
                                 rangeCtl.cancelDrag()
+                                ui.clearPendingConfirm()
                                 vm.forceRecharge()
                             }
                         ) {

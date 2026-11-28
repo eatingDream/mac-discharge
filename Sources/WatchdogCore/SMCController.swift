@@ -132,7 +132,11 @@ public final class LiveSMCHardwareBackend: HardwarePowerBackend {
             batteryTempC: raw.battery_temp_valid ? raw.battery_temp_c : nil,
             batteryTempValid: raw.battery_temp_valid,
             batteryTempFault: raw.battery_temp_fault,
-            clamshellClosed: raw.clamshell_closed
+            clamshellClosed: raw.clamshell_closed,
+            designCapacityMAh: raw.design_capacity_mah > 0 ? Int(raw.design_capacity_mah) : nil,
+            nominalCapacityMAh: raw.nominal_capacity_mah > 0 ? Int(raw.nominal_capacity_mah) : nil,
+            rawMaxCapacityMAh: raw.raw_max_capacity_mah > 0 ? Int(raw.raw_max_capacity_mah) : nil,
+            cycleCount: raw.cycle_count >= 0 ? Int(raw.cycle_count) : nil
         )
     }
 

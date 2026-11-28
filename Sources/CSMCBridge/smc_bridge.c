@@ -1035,6 +1035,7 @@ int smc_read_telemetry(smc_handle_t handle, smc_telemetry_t *out) {
     out->battery_percent = -1;
     out->ac_port = -1;
     out->time_remaining_minutes = -1;
+    out->cycle_count = -1;
     out->clamshell_closed = read_clamshell_closed_cached();
 
     bool has_smc_batt_power = false;
@@ -1157,6 +1158,33 @@ int smc_read_telemetry(smc_handle_t handle, smc_telemetry_t *out) {
                     has_iokit_pct = true;
                     iokit_pct = pct;
                 }
+            }
+
+            // Battery health capacities: read mAh from BatteryData dict (top-level MaxCapacity is %).
+            int64_t cycle_cnt = -1;
+            if (cf_dict_get_int64(props, CFSTR("CycleCount"), &cycle_cnt) && cycle_cnt >= 0) {
+                out->cycle_count = (int32_t)cycle_cnt;
+            }
+            CFTypeRef bdata_ref = CFDictionaryGetValue(props, CFSTR("BatteryData"));
+            CFDictionaryRef bdata_dict = (bdata_ref && CFGetTypeID(bdata_ref) == CFDictionaryGetTypeID())
+                ? (CFDictionaryRef)bdata_ref
+                : NULL;
+            int64_t cap_val = 0;
+            if ((cf_dict_get_int64(bdata_dict, CFSTR("DesignCapacity"), &cap_val) ||
+                 cf_dict_get_int64(props, CFSTR("DesignCapacity"), &cap_val)) && cap_val > 0) {
+                out->design_capacity_mah = (int32_t)cap_val;
+            }
+            cap_val = 0;
+            if ((cf_dict_get_int64(bdata_dict, CFSTR("NominalChargeCapacity"), &cap_val) ||
+                 cf_dict_get_int64(props, CFSTR("NominalChargeCapacity"), &cap_val)) && cap_val > 0) {
+                out->nominal_capacity_mah = (int32_t)cap_val;
+            }
+            cap_val = 0;
+            if ((cf_dict_get_int64(bdata_dict, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
+                 cf_dict_get_int64(bdata_dict, CFSTR("FullChargeCapacity"), &cap_val) ||
+                 cf_dict_get_int64(props, CFSTR("AppleRawMaxCapacity"), &cap_val) ||
+                 cf_dict_get_int64(props, CFSTR("FullChargeCapacity"), &cap_val)) && cap_val > 0) {
+                out->raw_max_capacity_mah = (int32_t)cap_val;
             }
 
             // Fallback AppleSmartBattery Temperature (0.01 °C on Apple Silicon) used ONLY if AppleSmartBatteryPack lacks it.

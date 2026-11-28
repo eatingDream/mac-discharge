@@ -391,7 +391,9 @@ final class MenuBarController: NSObject {
         if localKeyMonitor == nil {
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 if event.keyCode == 53, self?.panel?.isVisible == true {
-                    if self?.ui.showingSettings == true {
+                    if self?.ui.pendingConfirm != nil {
+                        self?.ui.clearPendingConfirm()
+                    } else if self?.ui.showingSettings == true {
                         self?.ui.toggleSettings(false)
                     } else {
                         self?.closePanel()

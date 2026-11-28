@@ -362,6 +362,10 @@ struct InfoHintIcon: View {
                             let rect = geo.frame(in: .named("panelSpace"))
                             ui.setTooltip(id: id, text: text, anchor: rect, hovering: hovering)
                         }
+                        .onTapGesture {
+                            let rect = geo.frame(in: .named("panelSpace"))
+                            ui.setTooltip(id: id, text: text, anchor: rect, hovering: !active)
+                        }
                 }
             )
             .contentShape(Rectangle())
@@ -693,6 +697,9 @@ struct PowerPanelView: View {
             if let st = vm.status {
                 kpiAndBatteryCard(st)
                 modeControlCard(st)
+                if let pending = ui.pendingConfirm, isPendingConfirmApplicable(pending, status: st) {
+                    inlineConfirmCard(pending)
+                }
                 livePowerChartCard(st)
 
                 if let notice = vm.inlineNotice {
@@ -806,10 +813,74 @@ struct PowerPanelView: View {
             BatteryRangeBarView(status: st, vm: vm, ui: ui, rangeCtl: rangeCtl, prefs: prefs)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
+
+            if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
+                Rectangle().fill(theme.line2).frame(height: 1)
+                batteryHealthRow(st)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
         }
         .background(theme.card)
         .overlay(modeCardBorder(mode: displayMode, shape: cardShape))
         .clipShape(cardShape)
+    }
+
+    private func batteryHealthRow(_ st: PowerStatus) -> some View {
+        let tipText = batteryHealthTooltip(st)
+        return HStack(spacing: 5) {
+            Text(prefs.t("电池健康", "Health"))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(theme.muted)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                if let sys = st.systemHealthPercent {
+                    Text(prefs.t("系统 \(sys)%", "System \(sys)%"))
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(theme.fg)
+                }
+                if st.systemHealthPercent != nil && st.rawHealthPercent != nil {
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.faint)
+                }
+                if let raw = st.rawHealthPercent {
+                    Text(String(format: prefs.t("真实 %.1f%%", "True %.1f%%"), raw))
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundColor(theme.fg2)
+                }
+                if let cycles = st.cycleCount {
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.faint)
+                    Text(prefs.t("\(cycles) 次", "\(cycles) cyc"))
+                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                        .foregroundColor(theme.muted)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+
+            InfoHintIcon(
+                id: "hint-battery-health",
+                text: tipText,
+                theme: theme,
+                ui: ui
+            )
+        }
+        .help(tipText)
+    }
+
+    private func batteryHealthTooltip(_ st: PowerStatus) -> String {
+        let design = st.designCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        let nominal = st.nominalCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        let raw = st.rawMaxCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
+        return prefs.t(
+            "系统健康度：标称满充容量 NominalChargeCapacity (\(nominal)) ÷ 设计容量 DesignCapacity (\(design))，与 macOS「系统设置 → 电池」口径一致（经系统平滑修正）。\n真实健康度：传感器实时满充容量 AppleRawMaxCapacity (\(raw)) ÷ 设计容量 (\(design))，随温度与充放校准小幅波动。\n注：数据仅供参考，最终健康度请以 Apple 官方检测为准。",
+            "System Health: NominalChargeCapacity (\(nominal)) ÷ DesignCapacity (\(design)), matching macOS Battery Settings (system-smoothed).\nTrue Health: Live BMS AppleRawMaxCapacity (\(raw)) ÷ DesignCapacity (\(design)); fluctuates slightly with temperature and calibration.\nFor reference only — official Apple diagnostics govern battery service."
+        )
     }
 
     @ViewBuilder
@@ -900,8 +971,19 @@ struct PowerPanelView: View {
                         disabled: vm.isBusy || needsAdapter,
                         slideAnim: slideAnim
                     ) {
-                        if !isActive { rangeCtl.cancelDrag() }
-                        vm.setDisplayMode(item.mode)
+                        if item.mode == .off && !isActive {
+                            rangeCtl.cancelDrag()
+                            if prefs.isConfirmDismissed(.off) {
+                                ui.clearPendingConfirm()
+                                vm.setDisplayMode(.off)
+                            } else {
+                                ui.requestConfirm(.off)
+                            }
+                        } else {
+                            if !isActive { rangeCtl.cancelDrag() }
+                            ui.clearPendingConfirm()
+                            vm.setDisplayMode(item.mode)
+                        }
                     }
                 }
             }
@@ -943,6 +1025,137 @@ struct PowerPanelView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
         }
+    }
+
+    private func isPendingConfirmApplicable(_ action: HighImpactAction, status st: PowerStatus) -> Bool {
+        switch action {
+        case .dischargeNow:
+            return st.controlMode == .managed
+                && (st.cyclePhase == .recharging || st.cyclePhase == .holding)
+                && !st.pendingRestore
+                && st.batteryPercent > st.minBatteryPercent
+                && st.adapterControlAvailable
+        case .off:
+            return st.displayControlMode != .off || st.pendingRestore
+        }
+    }
+
+    private func inlineConfirmCard(_ action: HighImpactAction) -> some View {
+        let isDischarge = (action == .dischargeNow)
+        let accentColor = isDischarge ? theme.red : theme.amber
+        let accentSoft = isDischarge ? theme.redSoft : theme.amberSoft
+        let iconName = isDischarge ? "bolt.slash.circle.fill" : "exclamationmark.triangle.fill"
+        let promptText = isDischarge
+            ? prefs.t(
+                "即使连接电源也立即阻断充电、改用电池供电？（触达下限或高温保护时自动恢复供电）",
+                "Block AC and use battery now, even while plugged in? (Auto-restores at floor limit or thermal guard.)"
+            )
+            : prefs.t(
+                "停用控电并交还 macOS 系统默认充电至 100%？",
+                "Turn off power control and restore macOS default charging to 100%?"
+            )
+        let confirmLabel = isDischarge
+            ? prefs.t("立即放电", "Discharge Now")
+            : prefs.t("停用控电", "Turn Off")
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: iconName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accentColor)
+                    .padding(.top, 1)
+                Text(promptText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.fg)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                SurfaceButton(
+                    id: "confirm-dont-remind",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: theme.hitGhost,
+                    hoverFill: theme.hoverTint,
+                    border: Color.clear,
+                    action: {
+                        ui.dontAskAgainChecked.toggle()
+                    }
+                ) {
+                    HStack(spacing: 4) {
+                        Image(systemName: ui.dontAskAgainChecked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundColor(ui.dontAskAgainChecked ? theme.accent : theme.muted)
+                        Text(prefs.t("不再提醒", "Don't ask again"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(theme.fg2)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 22)
+                }
+
+                Spacer(minLength: 4)
+
+                SurfaceButton(
+                    id: "confirm-cancel",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: theme.pill,
+                    hoverFill: theme.pillHover,
+                    border: theme.subtleBorder,
+                    hoverBorder: theme.subtleHoverBorder,
+                    action: {
+                        ui.clearPendingConfirm()
+                    }
+                ) {
+                    Text(prefs.t("取消", "Cancel"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(theme.fg2)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                }
+
+                SurfaceButton(
+                    id: "confirm-proceed",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: accentSoft,
+                    hoverFill: accentSoft.opacity(0.85),
+                    border: accentColor.opacity(0.38),
+                    hoverBorder: accentColor.opacity(0.68),
+                    disabled: vm.isBusy,
+                    action: {
+                        if ui.dontAskAgainChecked {
+                            prefs.dismissConfirm(action)
+                        }
+                        ui.clearPendingConfirm()
+                        switch action {
+                        case .dischargeNow:
+                            vm.forceDischarge()
+                        case .off:
+                            vm.setDisplayMode(.off)
+                        }
+                    }
+                ) {
+                    Text(confirmLabel)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(accentColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                }
+            }
+        }
+        .padding(10)
+        .background(theme.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(accentColor.opacity(theme.isDark ? 0.42 : 0.36), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func livePowerChartCard(_ st: PowerStatus) -> some View {
@@ -1080,8 +1293,8 @@ struct PowerPanelView: View {
     }
 
     private func floatingTooltipOverlay(_ tip: TooltipState) -> some View {
-        let boxWidth: CGFloat = 224
-        let placeBelow = tip.anchor.minY < 80
+        let boxWidth: CGFloat = 256
+        let placeBelow = tip.anchor.minY < 96
         let clampedCenterX = max(boxWidth / 2 + 10, min(panelWidth - boxWidth / 2 - 10, tip.anchor.midX))
         let leftX = clampedCenterX - boxWidth / 2
 

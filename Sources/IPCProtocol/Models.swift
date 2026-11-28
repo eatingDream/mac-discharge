@@ -122,6 +122,10 @@ public struct PowerTelemetry: Codable, Equatable {
     public var batteryTempValid: Bool
     public var batteryTempFault: Bool
     public var clamshellClosed: Bool
+    public var designCapacityMAh: Int?
+    public var nominalCapacityMAh: Int?
+    public var rawMaxCapacityMAh: Int?
+    public var cycleCount: Int?
 
     public init(
         smcAvailable: Bool = true,
@@ -152,7 +156,11 @@ public struct PowerTelemetry: Codable, Equatable {
         batteryTempC: Double? = 28.0,
         batteryTempValid: Bool = true,
         batteryTempFault: Bool = false,
-        clamshellClosed: Bool = false
+        clamshellClosed: Bool = false,
+        designCapacityMAh: Int? = nil,
+        nominalCapacityMAh: Int? = nil,
+        rawMaxCapacityMAh: Int? = nil,
+        cycleCount: Int? = nil
     ) {
         self.smcAvailable = smcAvailable
         self.adapterControlAvailable = adapterControlAvailable
@@ -185,6 +193,10 @@ public struct PowerTelemetry: Codable, Equatable {
         self.batteryTempValid = batteryTempValid
         self.batteryTempFault = batteryTempFault
         self.clamshellClosed = clamshellClosed
+        self.designCapacityMAh = designCapacityMAh
+        self.nominalCapacityMAh = nominalCapacityMAh
+        self.rawMaxCapacityMAh = rawMaxCapacityMAh
+        self.cycleCount = cycleCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -221,6 +233,10 @@ public struct PowerTelemetry: Codable, Equatable {
         self.batteryTempValid = try c.decodeIfPresent(Bool.self, forKey: .batteryTempValid) ?? (decodedTemp != nil)
         self.batteryTempFault = try c.decodeIfPresent(Bool.self, forKey: .batteryTempFault) ?? false
         self.clamshellClosed = try c.decodeIfPresent(Bool.self, forKey: .clamshellClosed) ?? false
+        self.designCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .designCapacityMAh)
+        self.nominalCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .nominalCapacityMAh)
+        self.rawMaxCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .rawMaxCapacityMAh)
+        self.cycleCount = try c.decodeIfPresent(Int.self, forKey: .cycleCount)
     }
 }
 
@@ -328,11 +344,37 @@ public struct PowerStatus: Codable, Equatable {
     public var autoRestoredAtISO: String?
     public var timestampISO: String
 
+    public var designCapacityMAh: Int?
+    public var nominalCapacityMAh: Int?
+    public var rawMaxCapacityMAh: Int?
+    public var cycleCount: Int?
+    public var systemHealthPercent: Int?
+    public var rawHealthPercent: Double?
+
     public static func computeCeilingMode(maxBatteryPercent: Int, chargeInhibitAvailable: Bool) -> String {
         if maxBatteryPercent >= 100 {
             return "full"
         }
         return chargeInhibitAvailable ? "passthrough" : "cycle"
+    }
+
+    public static func computeBatteryHealth(
+        designCapacityMAh: Int?,
+        nominalCapacityMAh: Int?,
+        rawMaxCapacityMAh: Int?
+    ) -> (systemHealthPercent: Int?, rawHealthPercent: Double?) {
+        guard let design = designCapacityMAh, design > 0 else {
+            return (nil, nil)
+        }
+        let sysPct: Int? = {
+            guard let nominal = nominalCapacityMAh, nominal > 0 else { return nil }
+            return Int((Double(nominal) / Double(design) * 100.0).rounded())
+        }()
+        let rawPct: Double? = {
+            guard let raw = rawMaxCapacityMAh, raw > 0 else { return nil }
+            return (Double(raw) / Double(design) * 1000.0).rounded() / 10.0
+        }()
+        return (sysPct, rawPct)
     }
 
     public init(
@@ -444,6 +486,17 @@ public struct PowerStatus: Codable, Equatable {
         self.autoRestoredAtPercent = autoRestoredAtPercent
         self.autoRestoredAtISO = autoRestoredAtISO
         self.timestampISO = timestampISO
+        self.designCapacityMAh = telemetry.designCapacityMAh
+        self.nominalCapacityMAh = telemetry.nominalCapacityMAh
+        self.rawMaxCapacityMAh = telemetry.rawMaxCapacityMAh
+        self.cycleCount = telemetry.cycleCount
+        let health = Self.computeBatteryHealth(
+            designCapacityMAh: telemetry.designCapacityMAh,
+            nominalCapacityMAh: telemetry.nominalCapacityMAh,
+            rawMaxCapacityMAh: telemetry.rawMaxCapacityMAh
+        )
+        self.systemHealthPercent = health.systemHealthPercent
+        self.rawHealthPercent = health.rawHealthPercent
     }
 
     // Backwards-compatible decoder so v2 frontends cleanly inspect and control legacy daemons.
@@ -530,6 +583,17 @@ public struct PowerStatus: Codable, Equatable {
         self.autoRestoredAtPercent = try c.decodeIfPresent(Int.self, forKey: .autoRestoredAtPercent)
         self.autoRestoredAtISO = try c.decodeIfPresent(String.self, forKey: .autoRestoredAtISO)
         self.timestampISO = try c.decodeIfPresent(String.self, forKey: .timestampISO) ?? ""
+        self.designCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .designCapacityMAh)
+        self.nominalCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .nominalCapacityMAh)
+        self.rawMaxCapacityMAh = try c.decodeIfPresent(Int.self, forKey: .rawMaxCapacityMAh)
+        self.cycleCount = try c.decodeIfPresent(Int.self, forKey: .cycleCount)
+        let computed = Self.computeBatteryHealth(
+            designCapacityMAh: self.designCapacityMAh,
+            nominalCapacityMAh: self.nominalCapacityMAh,
+            rawMaxCapacityMAh: self.rawMaxCapacityMAh
+        )
+        self.systemHealthPercent = try c.decodeIfPresent(Int.self, forKey: .systemHealthPercent) ?? computed.systemHealthPercent
+        self.rawHealthPercent = try c.decodeIfPresent(Double.self, forKey: .rawHealthPercent) ?? computed.rawHealthPercent
     }
 
     public var isPhysicallyPluggedInHint: Bool {

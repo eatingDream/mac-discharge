@@ -44,6 +44,8 @@ final class PanelUIState: ObservableObject {
     @Published var hoveredId: String? = nil
     @Published var hoveredBarIndex: Int? = nil
     @Published var tooltip: TooltipState? = nil
+    @Published var pendingConfirm: HighImpactAction? = nil
+    @Published var dontAskAgainChecked: Bool = false
     @Published var monitorBodyHeight: CGFloat = 310
     @Published var settingsBodyHeight: CGFloat = 128
     @Published var availableBodyHeight: CGFloat = 640
@@ -141,12 +143,27 @@ final class PanelUIState: ObservableObject {
         availableBodyHeight = clamped
     }
 
+    func requestConfirm(_ action: HighImpactAction) {
+        if pendingConfirm == action {
+            clearPendingConfirm()
+            return
+        }
+        dontAskAgainChecked = false
+        pendingConfirm = action
+    }
+
+    func clearPendingConfirm() {
+        pendingConfirm = nil
+        dontAskAgainChecked = false
+    }
+
     func clearTransientState() {
         tooltipWorkItem?.cancel()
         tooltipWorkItem = nil
         hoveredId = nil
         hoveredBarIndex = nil
         tooltip = nil
+        clearPendingConfirm()
     }
 }
 

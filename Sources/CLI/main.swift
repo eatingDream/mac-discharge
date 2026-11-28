@@ -432,6 +432,19 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
     if let tempStr = tempLine {
         print("\(t(lang, "电池温度", "Battery Temp")): \(tempStr)")
     }
+    if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
+        var healthParts: [String] = []
+        if let sys = st.systemHealthPercent {
+            healthParts.append(t(lang, "系统 \(sys)%", "System \(sys)%"))
+        }
+        if let raw = st.rawHealthPercent {
+            healthParts.append(String(format: t(lang, "真实 %.1f%%", "True %.1f%%"), raw))
+        }
+        if let cyc = st.cycleCount {
+            healthParts.append(t(lang, "\(cyc) 次循环", "\(cyc) cycles"))
+        }
+        print("\(t(lang, "电池健康", "Battery Health")): \(healthParts.joined(separator: " · "))")
+    }
     if st.systemLoadWatts > 0.1 {
         print("\(t(lang, "整机负载", "System Load")): \(formatWatts(st.systemLoadWatts))")
     }
