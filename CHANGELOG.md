@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.1](https://github.com/eatingDream/mac-discharge/compare/v2.0.0...v2.0.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* unambiguous cycling copy, idiomatic EN/ZH polish, and 2D color-vs-mode hierarchy ([#3](https://github.com/eatingDream/mac-discharge/issues/3)) ([7fff46e](https://github.com/eatingDream/mac-discharge/commit/7fff46e79b0c811264b460f38543717c971a2fd6))
+
 ## 2.0.0
 
 ### Features
