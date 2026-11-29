@@ -535,7 +535,7 @@ final class MonitorViewModel: ObservableObject {
     func forceRecharge() {
         guard let st = currentStatusSnapshot, !isBusy else { return }
         guard st.controlMode == .managed,
-              st.cyclePhase == .discharging,
+              (st.cyclePhase == .discharging || st.cyclePhase == .holding),
               !st.pendingRestore,
               st.batteryPercent >= 0,
               st.batteryPercent < st.maxBatteryPercent else {
@@ -578,6 +578,43 @@ final class MonitorViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    func setRangeConfig(minPercent: Int, maxPercent: Int) {
+        guard let st = currentStatusSnapshot, !isBusy else { return }
+        guard AppConfig.isValidRange(min: minPercent, max: maxPercent) else { return }
+        if st.minBatteryPercent == minPercent && st.maxBatteryPercent == maxPercent {
+            return
+        }
+        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
+        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
+        let req = IPCRequest(
+            command: "set_config",
+            minBatteryPercent: minPercent,
+            maxBatteryPercent: maxPercent,
+            expectedInstanceId: expInst,
+            expectedStateRev: expRev
+        )
+        sendControlMutation(req, defaultZh: "设置电量区间失败", defaultEn: "Failed to save battery range")
+    }
+
+    func setNormalMaxConfig(_ normalMax: Int) {
+        guard let st = currentStatusSnapshot, !isBusy else { return }
+        guard AppConfig.isValidNormalMaxPercent(normalMax) else { return }
+        if st.normalMaxBatteryPercent == normalMax
+            && st.normalCeilingEnabled == (normalMax < 100)
+            && !st.controlOff {
+            return
+        }
+        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
+        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
+        let req = IPCRequest(
+            command: "set_config",
+            normalMaxBatteryPercent: normalMax,
+            expectedInstanceId: expInst,
+            expectedStateRev: expRev
+        )
+        sendControlMutation(req, defaultZh: "设置充电上限失败", defaultEn: "Failed to save charge limit")
     }
 
     func setRange(

@@ -38,7 +38,7 @@ private final class FloatingPanel: NSPanel {
 }
 
 final class MenuBarController: NSObject {
-    private let panelWidth: CGFloat = 324
+    private let panelWidth: CGFloat = 340
     private let statusItem: NSStatusItem
     private let prefs = AppPreferences()
     private let vm: MonitorViewModel
