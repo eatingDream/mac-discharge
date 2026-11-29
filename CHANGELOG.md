@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.1](https://github.com/eatingDream/mac-discharge/compare/v2.1.0...v2.1.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* polish native MenuBarApp typography, deduplication, and flat hairline cards ([#7](https://github.com/eatingDream/mac-discharge/issues/7)) ([38620fe](https://github.com/eatingDream/mac-discharge/commit/38620feffb7eaac35e7517ed655268c56699026d))
+
 ## [2.1.0](https://github.com/eatingDream/mac-discharge/compare/v2.0.1...v2.1.0) (2026-11-29)
 
 
