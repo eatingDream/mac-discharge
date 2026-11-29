@@ -16,9 +16,9 @@ enum RangePhase: Equatable {
 }
 
 final class RangeCtl: ObservableObject {
-    static let bodyWidth: CGFloat = 284
+    static let bodyWidth: CGFloat = 300
     static let innerInset: CGFloat = 2.5
-    static let innerWidth: CGFloat = 279
+    static let innerWidth: CGFloat = 295
     static let hitHalfWidth: CGFloat = 12
     static let minFloor: Int = AppConstants.minAllowedBatteryPercent
     static let minCeiling: Int = 30
@@ -666,7 +666,7 @@ struct BatteryRangeBarView: View {
     @ObservedObject var rangeCtl: RangeCtl
     @ObservedObject var prefs: AppPreferences
 
-    private let barTotalWidth: CGFloat = 292
+    private let barTotalWidth: CGFloat = 308
     private let bodyWidth: CGFloat = RangeCtl.bodyWidth
     private let bodyHeight: CGFloat = 20
     private let zoneHeight: CGFloat = 26
@@ -679,7 +679,6 @@ struct BatteryRangeBarView: View {
         let displayMode = status.displayControlMode
         let isChargingFlow = status.physicalPowerFlow == .chargingOrHoldingAC
         let flowFg = isChargingFlow ? theme.green : theme.red
-        let flowSoft = isChargingFlow ? theme.greenSoft : theme.redSoft
         let hasBattery = status.batteryPercent >= 0
         let pct = max(0, min(100, status.batteryPercent))
         let sMin = rangeCtl.shownMin(server: status.minBatteryPercent)
@@ -688,49 +687,12 @@ struct BatteryRangeBarView: View {
         let sNormEnabled = rangeCtl.shownNormalCeilingEnabled(server: status.normalCeilingEnabled)
         let reduceMotion = isReduceMotionEnabled
 
-        let isPassthrough = status.chargeInhibitAvailable
-            || (isManaged && rangeCtl.phase == .idle && status.ceilingMode == "passthrough")
-
         let showNormalCHIEHint = !isManaged
             && displayMode == .normalCeiling
             && !rangeCtl.statusPillError
             && sNormEnabled
             && sNormMax < 100
             && !status.chargeInhibitAvailable
-
-        let (chipText, chipFg, chipBg): (String, Color, Color) = {
-            if rangeCtl.statusPillError {
-                return (L10n.t(lang, "保存失败", "Save Failed"), theme.red, theme.redSoft)
-            }
-            switch displayMode {
-            case .managed:
-                switch status.cyclePhase {
-                case .recharging:
-                    return (L10n.t(lang, "正在回充", "Recharging"), flowFg, flowSoft)
-                case .discharging:
-                    return (L10n.t(lang, "正在放电", "Discharging"), flowFg, flowSoft)
-                case .holding:
-                    if sMax >= 100 {
-                        return (L10n.t(lang, "充满 100%", "Full 100%"), flowFg, flowSoft)
-                    }
-                    if isPassthrough {
-                        return (L10n.t(lang, "外电直通", "AC Hold"), flowFg, flowSoft)
-                    }
-                    return (L10n.t(lang, "区间循环", "Range Cycle"), flowFg, flowSoft)
-                case .idle:
-                    return (L10n.t(lang, "区间循环", "Range Cycle"), flowFg, flowSoft)
-                }
-            case .normalCeiling:
-                if status.chargeInhibitAvailable {
-                    return (L10n.t(lang, "外电直通 \(sNormMax)%", "AC Hold \(sNormMax)%"), flowFg, flowSoft)
-                }
-                return (L10n.t(lang, "充电上限 \(sNormMax)%", "Limit \(sNormMax)%"), flowFg, flowSoft)
-            case .full:
-                return (L10n.t(lang, "充满 100%", "Full 100%"), flowFg, flowSoft)
-            case .off:
-                return (L10n.t(lang, "已停用", "Off"), theme.muted, theme.pill)
-            }
-        }()
 
         let readoutSuffix: String = {
             guard hasBattery else { return "" }
@@ -749,13 +711,16 @@ struct BatteryRangeBarView: View {
                         }
                         return L10n.t(lang, " · 充至 \(sMax)%", " · to \(sMax)%")
                     }
+                    if let t = timeStr, !plugged {
+                        return L10n.t(lang, " · 剩余 \(t) · 待充至 \(sMax)%", " · \(t) left · to \(sMax)%")
+                    }
                     return plugged
                         ? L10n.t(lang, " · 待充至 \(sMax)%", " · Wait to \(sMax)%")
                         : L10n.t(lang, " · 未插电待充至 \(sMax)%", " · Unplugged · \(sMax)%")
                 case .holding:
                     if sMax >= 100 {
                         if plugged { return L10n.t(lang, " · 充满后用外电", " · AC after full") }
-                        if let t = timeStr { return L10n.t(lang, " · 剩余\(t)", " · \(t) left") }
+                        if let t = timeStr { return L10n.t(lang, " · 剩余 \(t)", " · \(t) left") }
                         return L10n.t(lang, " · 充满后用外电", " · AC after full")
                     }
                     if plugged {
@@ -763,10 +728,10 @@ struct BatteryRangeBarView: View {
                             ? L10n.t(lang, " · 外电直通 \(sMax)%", " · AC Hold \(sMax)%")
                             : L10n.t(lang, " · 目标 \(sMax)%", " · Target \(sMax)%")
                     }
-                    if let t = timeStr { return L10n.t(lang, " · 剩余\(t)", " · \(t) left") }
+                    if let t = timeStr { return L10n.t(lang, " · 剩余 \(t)", " · \(t) left") }
                     return L10n.t(lang, " · 目标 \(sMax)%", " · Target \(sMax)%")
                 case .discharging:
-                    if let t = timeStr { return L10n.t(lang, " · 剩余\(t)", " · \(t) left") }
+                    if let t = timeStr { return L10n.t(lang, " · 剩余 \(t)", " · \(t) left") }
                     if plugged && status.adapterBlocked {
                         return L10n.t(lang, " · 放电至 \(sMin)%", " · To \(sMin)%")
                     }
@@ -779,7 +744,11 @@ struct BatteryRangeBarView: View {
                     return L10n.t(lang, " · 外电直通 \(sNormMax)%", " · AC Hold \(sNormMax)%")
                 }
                 if status.adapterBlocked {
-                    return L10n.t(lang, " · 限充 \(max(0, sNormMax - 3))~\(sNormMax)%", " · Cap \(max(0, sNormMax - 3))–\(sNormMax)%")
+                    let capMin = max(0, sNormMax - 3)
+                    if let t = timeStr {
+                        return L10n.t(lang, " · 剩余 \(t) · 限充 \(capMin)~\(sNormMax)%", " · \(t) left · Cap \(capMin)–\(sNormMax)%")
+                    }
+                    return L10n.t(lang, " · 限充 \(capMin)~\(sNormMax)%", " · Cap \(capMin)–\(sNormMax)%")
                 }
             }
 
@@ -796,7 +765,7 @@ struct BatteryRangeBarView: View {
                 return ""
             } else {
                 if let t = timeStr {
-                    return L10n.t(lang, " · 剩余\(t)", " · \(t) left")
+                    return L10n.t(lang, " · 剩余 \(t)", " · \(t) left")
                 }
                 return ""
             }
@@ -843,69 +812,35 @@ struct BatteryRangeBarView: View {
         let isRightDimmed: Bool = !isManaged && (displayMode != .normalCeiling) && !isRightActive
 
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
                 if hasBattery {
                     Text("\(pct)%")
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 22, weight: .bold).monospacedDigit())
                         .foregroundColor(theme.fg)
                     if !readoutSuffix.isEmpty {
                         Text(readoutSuffix)
-                            .font(.system(size: 11, weight: .regular).monospacedDigit())
+                            .font(.system(size: 12, weight: .regular).monospacedDigit())
                             .foregroundColor(theme.muted)
                             .lineLimit(1)
                     }
                 } else {
                     Text(L10n.t(lang, "无电池", "No Battery"))
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(theme.muted)
                 }
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 3) {
-                    let canToggleNormalCap = !isManaged
-                        && !rangeCtl.statusPillError
-                        && !status.pendingRestore
-                        && (status.adapterControlAvailable || status.chargeInhibitAvailable)
-                        && sNormMax < 100
-
-                    if canToggleNormalCap {
-                        SurfaceButton(
-                            id: "bar-toggle-normal-cap",
-                            ui: ui,
-                            cornerRadius: 9,
-                            normalFill: chipBg,
-                            hoverFill: theme.pillHover,
-                            border: theme.subtleBorder,
-                            hoverBorder: theme.subtleHoverBorder,
-                            pressScale: 0.96,
-                            disabled: vm.isBusy,
-                            action: {
-                                rangeCtl.cancelDrag()
-                                ui.clearPendingConfirm()
-                                vm.setNormalCeilingEnabled(!status.normalCeilingEnabled)
-                            }
-                        ) {
-                            Text(chipText)
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                .foregroundColor(chipFg)
-                                .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .frame(height: 18)
-                        }
-                        .help(status.normalCeilingEnabled
-                            ? L10n.t(lang, "点击切换为充满 100%", "Click to switch to Full 100%")
-                            : L10n.t(lang, "点击恢复 \(sNormMax)% 充电上限", "Click to re-enable \(sNormMax)% limit"))
-                        .transition(.opacity)
-                    } else {
-                        Text(chipText)
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundColor(chipFg)
+                HStack(spacing: 4) {
+                    if rangeCtl.statusPillError {
+                        Text(L10n.t(lang, "保存失败", "Save Failed"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(theme.red)
                             .lineLimit(1)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                            .background(chipBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(theme.redSoft)
+                            .clipShape(Capsule())
                             .transition(.opacity)
                     }
 
@@ -914,8 +849,8 @@ struct BatteryRangeBarView: View {
                             id: "hint-normal-chie-cap",
                             text: L10n.t(
                                 lang,
-                                "本机无独立停充键，达到上限时通过短时阻断外电维持在 [上限-3%, 上限]；点击左侧标签可切换为充满 100%，或拖至 100% 放开",
-                                "This Mac lacks a dedicated charge-inhibit key, so the limit is held within [limit-3%, limit] via brief AC blocking. Click the badge to switch to Full 100%, or drag the slider to 100%."
+                                "本机无独立停充键，达到上限时通过短时阻断外电维持在 [上限-3%, 上限]；拖至 100% 或切至「充满 100%」可放开",
+                                "This Mac lacks a dedicated charge-inhibit key, so the limit is held within [limit-3%, limit] via brief AC blocking. Drag to 100% or select Full 100% to unlock."
                             ),
                             theme: theme,
                             ui: ui
@@ -923,11 +858,10 @@ struct BatteryRangeBarView: View {
                         .transition(.opacity)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: isManaged)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: status.normalCeilingEnabled)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: status.cyclePhase)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: rangeCtl.statusPillError)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: showNormalCHIEHint)
             }
-            .frame(height: 18)
+            .frame(height: 26)
 
             Spacer().frame(height: 5)
 
@@ -1155,9 +1089,9 @@ struct BatteryRangeBarView: View {
         theme: ThemePalette,
         lang: ResolvedLanguage
     ) -> some View {
-        let clampedMinX = max(14, min(barTotalWidth - 44, xMin))
-        let clampedMaxX = max(clampedMinX + 28, min(barTotalWidth - 14, xMax))
-        let clampedNormX = max(16, min(barTotalWidth - 16, xNorm))
+        let clampedMinX = max(18, min(barTotalWidth - 52, xMin))
+        let clampedMaxX = max(clampedMinX + 34, min(barTotalWidth - 18, xMax))
+        let clampedNormX = max(18, min(barTotalWidth - 18, xNorm))
         let rightLabelX = isManaged ? clampedMaxX : clampedNormX
         let rightLabelText = isManaged ? "\(sMax)%" : "\(sNormMax)%"
         let rightLabelColor = (isManaged || sNormEnabled) ? theme.muted : theme.faint.opacity(0.65)
@@ -1170,63 +1104,63 @@ struct BatteryRangeBarView: View {
                     ? L10n.t(lang, "下限 \(sMin)% · 间隔 \(gap)%", "Min \(sMin)% · Gap \(gap)%")
                     : L10n.t(lang, "上限 \(sMax)% · 间隔 \(gap)%", "Max \(sMax)% · Gap \(gap)%")
                 let activeX = active == .min ? xMin : xMax
-                let badgeHalf: CGFloat = 62
+                let badgeHalf: CGFloat = 72
                 let badgeCenterX = max(badgeHalf, min(barTotalWidth - badgeHalf, activeX))
 
                 let otherX = active == .min ? clampedMaxX : clampedMinX
                 let otherLabel = active == .min ? "\(sMax)%" : "\(sMin)%"
-                if abs(otherX - badgeCenterX) > badgeHalf + 18 {
+                if abs(otherX - badgeCenterX) > badgeHalf + 22 {
                     Text(otherLabel)
-                        .font(.system(size: 10, weight: .regular).monospacedDigit())
+                        .font(.system(size: 12, weight: .regular).monospacedDigit())
                         .foregroundColor(theme.muted.opacity(0.7))
-                        .position(x: otherX, y: 8)
+                        .position(x: otherX, y: 9)
                 }
 
                 Text(badgeText)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(theme.fg)
                     .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .frame(height: 16)
+                    .padding(.horizontal, 8)
+                    .frame(height: 18)
                     .background(theme.pill)
                     .clipShape(Capsule())
-                    .position(x: badgeCenterX, y: 8)
+                    .position(x: badgeCenterX, y: 9)
             } else if !isManaged, rangeCtl.phase == .dragging && rangeCtl.active == .normalMax {
                 let badgeText = sNormMax >= 100
                     ? L10n.t(lang, "充满 100%", "Full 100%")
                     : L10n.t(lang, "充电上限 \(sNormMax)%", "Limit \(sNormMax)%")
-                let badgeHalf: CGFloat = 48
+                let badgeHalf: CGFloat = 56
                 let badgeCenterX = max(badgeHalf, min(barTotalWidth - badgeHalf, xNorm))
 
                 Text(badgeText)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundColor(theme.fg)
                     .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .frame(height: 16)
+                    .padding(.horizontal, 8)
+                    .frame(height: 18)
                     .background(theme.pill)
                     .clipShape(Capsule())
-                    .position(x: badgeCenterX, y: 8)
+                    .position(x: badgeCenterX, y: 9)
             } else {
                 Text("\(sMin)%")
-                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .font(.system(size: 12, weight: .regular).monospacedDigit())
                     .foregroundColor(theme.muted)
-                    .frame(width: 28, alignment: .center)
-                    .position(x: clampedMinX, y: 8)
+                    .frame(width: 36, alignment: .center)
+                    .position(x: clampedMinX, y: 9)
                     .opacity(isManaged ? 1.0 : 0.0)
                     .scaleEffect((isManaged || reduceMotion) ? 1.0 : 0.85)
                     .animation(thumbAnim, value: sMin)
                     .animation(modeEase, value: isManaged)
 
                 Text(rightLabelText)
-                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .font(.system(size: 12, weight: .regular).monospacedDigit())
                     .foregroundColor(rightLabelColor)
-                    .frame(width: 32, alignment: .center)
-                    .position(x: rightLabelX, y: 8)
+                    .frame(width: 40, alignment: .center)
+                    .position(x: rightLabelX, y: 9)
                     .animation(rightLabelAnim, value: rightLabelX)
                     .animation(modeEase, value: rightLabelColor)
             }
         }
-        .frame(width: barTotalWidth, height: 16)
+        .frame(width: barTotalWidth, height: 18)
     }
 }

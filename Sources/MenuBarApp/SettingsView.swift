@@ -96,7 +96,7 @@ struct SettingsView: View {
 
         return HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundColor(theme.fg)
                 .lineLimit(1)
 
@@ -135,7 +135,7 @@ struct SettingsView: View {
                             action: { onSelect(opt.value) }
                         ) {
                             Text(opt.label)
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                 .foregroundColor(isSelected ? theme.fg : theme.muted)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity)
@@ -177,7 +177,7 @@ struct SettingsView: View {
             ) {
                 HStack(spacing: 8) {
                     Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(theme.fg)
                         .lineLimit(1)
 
@@ -257,21 +257,17 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
                     Text(prefs.t("软件更新", "Software Update"))
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(theme.fg)
                         .lineLimit(1)
 
                     Text("v\(BuildVersion.version)")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .foregroundColor(theme.muted)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(theme.pill)
-                        .clipShape(Capsule())
                 }
 
                 Text(subtitle)
-                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                    .font(.system(size: 12, weight: .regular).monospacedDigit())
                     .foregroundColor(subtitleColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -292,7 +288,7 @@ struct SettingsView: View {
                     action: { vm.installAvailableUpdate() }
                 ) {
                     Text(prefs.t("立即升级…", "Upgrade…"))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(theme.accent)
                         .padding(.horizontal, 9)
                         .frame(height: 24)
@@ -313,7 +309,7 @@ struct SettingsView: View {
                     Text(isCheckingOrInstalling
                         ? prefs.t("检查中…", "Checking…")
                         : prefs.t("检查更新", "Check"))
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundColor(theme.fg2)
                         .padding(.horizontal, 9)
                         .frame(height: 24)

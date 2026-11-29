@@ -48,7 +48,7 @@ final class PanelUIState: ObservableObject {
     @Published var dontAskAgainChecked: Bool = false
     @Published var monitorBodyHeight: CGFloat = 310
     @Published var settingsBodyHeight: CGFloat = 128
-    @Published var availableBodyHeight: CGFloat = 640
+    @Published var availableBodyHeight: CGFloat = 860
 
     var headerHeight: CGFloat = 45
     var footerHeight: CGFloat = 39
