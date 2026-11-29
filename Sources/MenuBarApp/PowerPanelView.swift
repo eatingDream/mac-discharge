@@ -996,9 +996,9 @@ struct PowerPanelView: View {
     private func modeControlCard(_ st: PowerStatus) -> some View {
         let activeMode = st.displayControlMode
         let modes: [(mode: DisplayControlMode, id: String, title: String)] = [
-            (.managed, "mode-managed", prefs.t("区间循环", "Range Cycle")),
-            (.normalCeiling, "mode-normal-ceiling", prefs.t("充电上限", "Charge Limit")),
-            (.full, "mode-full", prefs.t("充满 100%", "Full 100%")),
+            (.managed, "mode-managed", prefs.t("区间循环", "Cycle")),
+            (.normalCeiling, "mode-normal-ceiling", prefs.t("充电上限", "Limit")),
+            (.full, "mode-full", prefs.t("充满 100%", "Full")),
             (.off, "mode-off", prefs.t("已停用", "Off"))
         ]
         let selectedIndex = modes.firstIndex(where: { $0.mode == activeMode }) ?? 0
@@ -1154,10 +1154,10 @@ struct PowerPanelView: View {
         action: @escaping () -> Void
     ) -> some View {
         let isVisuallyDisabled = disabled && !active
-        let normalBg = (active || isPrimaryNext) ? theme.accentSoft : theme.pill
-        let hoverBg = (active || isPrimaryNext) ? theme.accentSoft.opacity(0.84) : theme.pillHover
-        let border = (active || isPrimaryNext) ? theme.accent.opacity(0.45) : theme.subtleBorder
-        let fg = (active || isPrimaryNext) ? theme.accent : theme.fg2
+        let normalBg = isPrimaryNext ? theme.accentSoft : theme.pill
+        let hoverBg = isPrimaryNext ? theme.accentSoft.opacity(0.84) : theme.pillHover
+        let border = isPrimaryNext ? theme.accent.opacity(0.45) : theme.subtleBorder
+        let fg = isPrimaryNext ? theme.accent : (isVisuallyDisabled ? theme.muted : theme.fg2)
 
         return SurfaceButton(
             id: "quick-recharge-now",
@@ -1167,7 +1167,7 @@ struct PowerPanelView: View {
             hoverFill: hoverBg,
             pressedFill: hoverBg,
             border: border,
-            hoverBorder: (active || isPrimaryNext) ? theme.accent.opacity(0.70) : theme.subtleHoverBorder,
+            hoverBorder: isPrimaryNext ? theme.accent.opacity(0.70) : theme.subtleHoverBorder,
             pressScale: active ? 1.0 : 0.985,
             disabled: isVisuallyDisabled,
             action: {
@@ -1221,6 +1221,7 @@ struct PowerPanelView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 28)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func rangeAndClamshellCard(_ st: PowerStatus) -> some View {
