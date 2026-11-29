@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0](https://github.com/eatingDream/mac-discharge/compare/v2.0.1...v2.1.0) (2026-11-29)
+
+
+### Features
+
+* sync Agy Deck Discharge parity controls, health card, and live status pills ([#5](https://github.com/eatingDream/mac-discharge/issues/5)) ([1705dbc](https://github.com/eatingDream/mac-discharge/commit/1705dbc088d72a206132b66b8c13b613fb52d59f))
+
 ## [2.0.1](https://github.com/eatingDream/mac-discharge/compare/v2.0.0...v2.0.1) (2026-11-28)
 
 
