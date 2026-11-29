@@ -575,7 +575,7 @@ private enum WatchdogTestCases {
         check(psV2.normalMaxBatteryPercent == 95 && !psV2.autoUpgradeEnabled && psV2.batteryTempC == 31.25, "v2 PowerStatus decodes batteryTempC and defaults autoUpgradeEnabled=false")
 
         // BuildVersion constants
-        check(BuildVersion.version == "2.0.1" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
+        check(BuildVersion.version == "2.1.0" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
         check(!decoded.controlOff && decoded.cycleTransition == nil, "legacy PowerStatus defaults controlOff=false and cycleTransition=nil")
     }
 
@@ -1653,6 +1653,56 @@ private enum WatchdogTestCases {
         let legacyDecoded = try JSONDecoder().decode(PowerStatus.self, from: legacyJSON)
         check(legacyDecoded.systemHealthPercent == nil && legacyDecoded.rawHealthPercent == nil, "legacy JSON decodes cleanly with nil health")
     }
+
+    static func crossModeStepperConfigAndForceRechargeFromHolding() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let rtStore = InMemoryRuntimeStateStore()
+        let cfg = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 80, normalMaxBatteryPercent: 95, clamshellKeepAwake: false))
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        hw.telemetry.batteryPercent = 70
+        hw.telemetry.chargeInhibitAvailable = true
+        ctrl.startup()
+
+        // 1. In normal mode, updating managed [min, max] preserves normal mode and persists bounds.
+        let stNorm = try ctrl.updateConfig(minBatteryPercent: 25, maxBatteryPercent: 85)
+        check(stNorm.controlMode == .normal && stNorm.minBatteryPercent == 25 && stNorm.maxBatteryPercent == 85, "updating range bounds in normal mode preserves normal mode")
+
+        // 2. Switch to managed, update normalMaxBatteryPercent -> preserves managed mode.
+        _ = try ctrl.setMode(.managed)
+        let stMan = try ctrl.updateConfig(normalMaxBatteryPercent: 90)
+        check(stMan.controlMode == .managed && stMan.normalMaxBatteryPercent == 90, "updating normalMax in managed mode preserves managed mode")
+
+        // 3. Enter recharging, reach holding at 85%, then drop to 83% and call forceRecharge -> transitions to recharging.
+        _ = try ctrl.forceRecharge()
+        hw.telemetry.batteryPercent = 85
+        _ = ctrl.reconcileTick()
+        check(ctrl.status().cyclePhase == .holding, "reaches holding at ceiling")
+        hw.telemetry.batteryPercent = 83
+        let stRec = try ctrl.forceRecharge()
+        check(stRec.controlMode == .managed && stRec.cyclePhase == .recharging, "forceRecharge from holding enters recharging")
+
+        // 4. Unplugged in managed recharging preserves isPhysicallyPluggedInHint == false.
+        hw.telemetry.externalConnected = false
+        hw.telemetry.rawExternalConnected = false
+        hw.telemetry.acPresentFlag = false
+        hw.telemetry.physicallyPluggedIn = false
+        hw.telemetry.acPort = -1
+        hw.telemetry.isCharging = false
+        ctrl.invalidateStatusCache()
+        let stUnplugged = ctrl.status()
+        check(!stUnplugged.isPhysicallyPluggedInHint && stUnplugged.cyclePhase == .recharging, "unplugged recharging keeps physicallyPluggedInHint false")
+    }
 }
 
 #if canImport(XCTest)
@@ -1679,6 +1729,7 @@ final class WatchdogTests: XCTestCase {
     func testReleaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     func testFourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
+    func testCrossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1706,6 +1757,7 @@ struct WatchdogTests {
     @Test func releaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     @Test func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
+    @Test func crossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

@@ -16,9 +16,9 @@ enum RangePhase: Equatable {
 }
 
 final class RangeCtl: ObservableObject {
-    static let bodyWidth: CGFloat = 268
+    static let bodyWidth: CGFloat = 284
     static let innerInset: CGFloat = 2.5
-    static let innerWidth: CGFloat = 263
+    static let innerWidth: CGFloat = 279
     static let hitHalfWidth: CGFloat = 12
     static let minFloor: Int = AppConstants.minAllowedBatteryPercent
     static let minCeiling: Int = 30
@@ -666,7 +666,7 @@ struct BatteryRangeBarView: View {
     @ObservedObject var rangeCtl: RangeCtl
     @ObservedObject var prefs: AppPreferences
 
-    private let barTotalWidth: CGFloat = 276
+    private let barTotalWidth: CGFloat = 292
     private let bodyWidth: CGFloat = RangeCtl.bodyWidth
     private let bodyHeight: CGFloat = 20
     private let zoneHeight: CGFloat = 26
@@ -868,19 +868,6 @@ struct BatteryRangeBarView: View {
                         && !status.pendingRestore
                         && (status.adapterControlAvailable || status.chargeInhibitAvailable)
                         && sNormMax < 100
-                    let canForceDischargeNow = isManaged
-                        && !rangeCtl.statusPillError
-                        && (status.cyclePhase == .recharging || status.cyclePhase == .holding)
-                        && !status.pendingRestore
-                        && hasBattery
-                        && pct > sMin
-                        && status.adapterControlAvailable
-                    let canForceRechargeNow = isManaged
-                        && !rangeCtl.statusPillError
-                        && status.cyclePhase == .discharging
-                        && !status.pendingRestore
-                        && hasBattery
-                        && pct < sMax
 
                     if canToggleNormalCap {
                         SurfaceButton(
@@ -909,70 +896,6 @@ struct BatteryRangeBarView: View {
                         .help(status.normalCeilingEnabled
                             ? L10n.t(lang, "点击切换为充满 100%", "Click to switch to Full 100%")
                             : L10n.t(lang, "点击恢复 \(sNormMax)% 充电上限", "Click to re-enable \(sNormMax)% limit"))
-                        .transition(.opacity)
-                    } else if canForceDischargeNow {
-                        SurfaceButton(
-                            id: "bar-force-discharge",
-                            ui: ui,
-                            cornerRadius: 9,
-                            normalFill: theme.redSoft.opacity(0.85),
-                            hoverFill: theme.redSoft,
-                            border: theme.red.opacity(0.32),
-                            hoverBorder: theme.red.opacity(0.62),
-                            pressScale: 0.96,
-                            disabled: vm.isBusy,
-                            action: {
-                                rangeCtl.cancelDrag()
-                                if prefs.isConfirmDismissed(.dischargeNow) {
-                                    ui.clearPendingConfirm()
-                                    vm.forceDischarge()
-                                } else {
-                                    ui.requestConfirm(.dischargeNow)
-                                }
-                            }
-                        ) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "bolt.slash.fill")
-                                    .font(.system(size: 9, weight: .semibold))
-                                Text(L10n.t(lang, "立即放电", "Discharge Now"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(theme.red)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                        }
-                        .help(L10n.t(lang, "跳过当前阶段，立即阻断外电并放电", "Skip current phase and block AC to discharge now"))
-                        .transition(.opacity)
-                    } else if canForceRechargeNow {
-                        SurfaceButton(
-                            id: "bar-force-recharge",
-                            ui: ui,
-                            cornerRadius: 9,
-                            normalFill: theme.greenSoft.opacity(0.85),
-                            hoverFill: theme.greenSoft,
-                            border: theme.green.opacity(0.32),
-                            hoverBorder: theme.green.opacity(0.62),
-                            pressScale: 0.96,
-                            disabled: vm.isBusy,
-                            action: {
-                                rangeCtl.cancelDrag()
-                                ui.clearPendingConfirm()
-                                vm.forceRecharge()
-                            }
-                        ) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 9, weight: .semibold))
-                                Text(L10n.t(lang, "立即回充", "Recharge Now"))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(theme.green)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                        }
-                        .help(L10n.t(lang, "暂停当前放电，立即回充至 \(sMax)% 后继续循环", "Pause blocking and recharge to \(sMax)%, then resume cycling"))
                         .transition(.opacity)
                     } else {
                         Text(chipText)

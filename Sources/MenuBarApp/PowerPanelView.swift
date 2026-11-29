@@ -457,7 +457,7 @@ struct PowerPanelView: View {
     @ObservedObject var rangeCtl: RangeCtl
     @ObservedObject var prefs: AppPreferences
 
-    private let panelWidth: CGFloat = 324
+    private let panelWidth: CGFloat = 340
 
     private var theme: ThemePalette { prefs.palette }
     private var lang: ResolvedLanguage { prefs.lang }
@@ -693,13 +693,17 @@ struct PowerPanelView: View {
     }
 
     private var monitorContent: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 8) {
             if let st = vm.status {
                 kpiAndBatteryCard(st)
+                if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
+                    batteryHealthCard(st)
+                }
                 modeControlCard(st)
                 if let pending = ui.pendingConfirm, isPendingConfirmApplicable(pending, status: st) {
                     inlineConfirmCard(pending)
                 }
+                rangeAndClamshellCard(st)
                 livePowerChartCard(st)
 
                 if let notice = vm.inlineNotice {
@@ -732,6 +736,9 @@ struct PowerPanelView: View {
         if st.adapterRatedWatts > 0 {
             parts.append("\(st.adapterRatedWatts)W")
         }
+        if st.acPort > 0 {
+            parts.append(prefs.t("端口 \(st.acPort)", "Port \(st.acPort)"))
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -746,7 +753,17 @@ struct PowerPanelView: View {
         let battStateSub = st.batteryWatts <= -0.05
             ? prefs.t("正在放电", "Discharging")
             : (st.batteryWatts >= 0.05 ? prefs.t("正在充电", "Charging") : prefs.t("静置", "Idle"))
-        let battSub = st.batteryTempC.map { String(format: "%@ · %.1f°C", battStateSub, $0) } ?? battStateSub
+        let timeStr: String? = (st.timeRemainingMinutes > 0 && st.timeRemainingMinutes < 1440)
+            ? String(format: "%d:%02d", st.timeRemainingMinutes / 60, st.timeRemainingMinutes % 60)
+            : nil
+        let battSub: String = {
+            if let t = timeStr {
+                return st.isCharging
+                    ? prefs.t("约 \(t) 充满", "~\(t) to full")
+                    : prefs.t("剩余 \(t)", "\(t) left")
+            }
+            return battStateSub
+        }()
 
         let plugged = st.isPhysicallyPluggedInHint
         let wallText = plugged ? String(format: "%.1fW", st.adapterWatts) : "0W"
@@ -776,7 +793,7 @@ struct PowerPanelView: View {
                 Rectangle().fill(theme.line2).frame(width: 1)
                 kpiCell(title: prefs.t("整机负载", "System Load"), value: loadText, valueColor: theme.fg, sub: loadSub)
             }
-            .frame(height: 68)
+            .frame(height: 64)
 
             if plugged {
                 Rectangle().fill(theme.line2).frame(height: 1)
@@ -805,72 +822,185 @@ struct PowerPanelView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5.5)
             }
 
             Rectangle().fill(theme.line2).frame(height: 1)
 
             BatteryRangeBarView(status: st, vm: vm, ui: ui, rangeCtl: rangeCtl, prefs: prefs)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
 
-            if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
-                Rectangle().fill(theme.line2).frame(height: 1)
-                batteryHealthRow(st)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-            }
+            Rectangle().fill(theme.line2).frame(height: 1)
+
+            liveStatusPillsRow(st)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
         }
         .background(theme.card)
         .overlay(modeCardBorder(mode: displayMode, shape: cardShape))
         .clipShape(cardShape)
     }
 
-    private func batteryHealthRow(_ st: PowerStatus) -> some View {
-        let tipText = batteryHealthTooltip(st)
+    private func liveStatusPillsRow(_ st: PowerStatus) -> some View {
+        let smcText: String
+        let smcFg: Color
+        let smcBg: Color
+        if st.adapterControlAvailable && !st.adapterKey.isEmpty {
+            if st.adapterBlocked {
+                smcText = prefs.t("\(st.adapterKey) · 已阻断", "\(st.adapterKey) · Blocked")
+                smcFg = theme.amber
+                smcBg = theme.amberSoft
+            } else {
+                smcText = prefs.t("\(st.adapterKey) · 已放行", "\(st.adapterKey) · Allowed")
+                smcFg = theme.green
+                smcBg = theme.greenSoft
+            }
+        } else {
+            smcText = prefs.t("SMC 只读", "SMC Read-Only")
+            smcFg = theme.muted
+            smcBg = theme.pill
+        }
+
+        let sleepText = prefs.t(
+            "防休眠: \(st.sleepDisabledActive ? "开启" : "关闭")",
+            "Sleep Disabled: \(st.sleepDisabledActive ? "ON" : "OFF")"
+        )
+        let sleepFg = st.sleepDisabledActive ? theme.accent : theme.muted
+        let sleepBg = st.sleepDisabledActive ? theme.accentSoft : theme.pill
+
         return HStack(spacing: 5) {
-            Text(prefs.t("电池健康", "Health"))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundColor(theme.muted)
+            statusPill(text: smcText, fg: smcFg, bg: smcBg)
+            statusPill(text: sleepText, fg: sleepFg, bg: sleepBg)
 
-            Spacer(minLength: 4)
+            if st.chargeInhibitAvailable && !st.chargeInhibitKey.isEmpty {
+                let inhText = st.chargeInhibited
+                    ? prefs.t("\(st.chargeInhibitKey) · 停充", "\(st.chargeInhibitKey) · Hold")
+                    : prefs.t("\(st.chargeInhibitKey) · 正常", "\(st.chargeInhibitKey) · Charge")
+                statusPill(
+                    text: inhText,
+                    fg: st.chargeInhibited ? theme.accent : theme.muted,
+                    bg: st.chargeInhibited ? theme.accentSoft : theme.pill
+                )
+            }
 
-            HStack(spacing: 4) {
-                if let sys = st.systemHealthPercent {
-                    Text(prefs.t("系统 \(sys)%", "System \(sys)%"))
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(theme.fg)
-                }
-                if st.systemHealthPercent != nil && st.rawHealthPercent != nil {
-                    Text("·")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(theme.faint)
-                }
-                if let raw = st.rawHealthPercent {
-                    Text(String(format: prefs.t("真实 %.1f%%", "True %.1f%%"), raw))
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundColor(theme.fg2)
-                }
+            Spacer(minLength: 2)
+
+            if let temp = st.batteryTempC {
+                let tempFg = temp >= 44.0 ? theme.red : (temp >= 40.0 ? theme.amber : theme.green)
+                let tempBg = temp >= 44.0 ? theme.redSoft : (temp >= 40.0 ? theme.amberSoft : theme.greenSoft)
+                statusPill(
+                    text: String(format: "%.1f°C", temp),
+                    fg: tempFg,
+                    bg: tempBg
+                )
+                .help(prefs.t("电池温度", "Battery Temp"))
+            }
+        }
+    }
+
+    private func statusPill(text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundColor(fg)
+            .lineLimit(1)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(bg)
+            .clipShape(Capsule())
+    }
+
+    private func batteryHealthCard(_ st: PowerStatus) -> some View {
+        let tipText = batteryHealthTooltip(st)
+        let sysPctStr = st.systemHealthPercent.map { "\($0)%" } ?? "—"
+        let rawPctStr = st.rawHealthPercent.map { String(format: "%.1f%%", $0) } ?? "—"
+        let sysMahSub: String? = {
+            guard let nom = st.nominalCapacityMAh, let design = st.designCapacityMAh, nom > 0, design > 0 else {
+                return nil
+            }
+            return "\(nom) / \(design) mAh"
+        }()
+        let rawMahSub: String? = {
+            guard let raw = st.rawMaxCapacityMAh, let design = st.designCapacityMAh, raw > 0, design > 0 else {
+                return nil
+            }
+            return "\(raw) / \(design) mAh"
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Text(prefs.t("电池健康度", "Battery Health"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.muted)
+
+                InfoHintIcon(
+                    id: "hint-battery-health",
+                    text: tipText,
+                    theme: theme,
+                    ui: ui
+                )
+
+                Spacer(minLength: 4)
+
                 if let cycles = st.cycleCount {
-                    Text("·")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundColor(theme.faint)
-                    Text(prefs.t("\(cycles) 次", "\(cycles) cyc"))
-                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                        .foregroundColor(theme.muted)
+                    Text(prefs.t("\(cycles) 次循环", "\(cycles) cycles"))
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundColor(theme.fg2)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(theme.pill)
+                        .clipShape(Capsule())
                 }
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.82)
 
-            InfoHintIcon(
-                id: "hint-battery-health",
-                text: tipText,
-                theme: theme,
-                ui: ui
-            )
+            HStack(spacing: 6) {
+                healthMetricCell(
+                    label: prefs.t("系统健康度", "System Health"),
+                    value: sysPctStr,
+                    sub: sysMahSub,
+                    tooltip: tipText
+                )
+                healthMetricCell(
+                    label: prefs.t("真实健康度", "True Health"),
+                    value: rawPctStr,
+                    sub: rawMahSub,
+                    tooltip: tipText
+                )
+            }
         }
-        .help(tipText)
+        .padding(9)
+        .background(theme.card)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func healthMetricCell(label: String, value: String, sub: String?, tooltip: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(theme.muted)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(value)
+                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                    .foregroundColor(theme.fg)
+                    .lineLimit(1)
+            }
+            if let sub = sub {
+                Text(sub)
+                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .foregroundColor(theme.faint)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(theme.card2)
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(theme.line2, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .help(tooltip)
     }
 
     private func batteryHealthTooltip(_ st: PowerStatus) -> String {
@@ -939,59 +1069,156 @@ struct PowerPanelView: View {
         let activeFg = (activeMode == .off) ? theme.fg2 : flowFg
         let activeStroke = (activeMode == .off ? theme.muted : flowFg).opacity(theme.isDark ? 0.48 : 0.42)
 
-        return ZStack(alignment: .leading) {
-            GeometryReader { geo in
-                let gap: CGFloat = 4
-                let count = CGFloat(modes.count)
-                let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(activeFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(activeStroke, lineWidth: 1)
-                    )
-                    .frame(width: segW, height: 30)
-                    .offset(x: CGFloat(selectedIndex) * (segW + gap))
-                    .animation(slideAnim, value: selectedIndex)
-                    .animation(slideAnim, value: isChargingFlow)
-            }
-            .frame(height: 30)
-            .allowsHitTesting(false)
+        let isManaged = st.controlMode == .managed
+        let hasBatt = st.batteryPercent >= 0
+        let isDischargingActive = isManaged && st.cyclePhase == .discharging
+        let isRechargingActive = isManaged && st.cyclePhase == .recharging
+        let canDischargeNow = isManaged
+            && (st.cyclePhase == .recharging || st.cyclePhase == .holding)
+            && !st.pendingRestore
+            && hasBatt
+            && st.batteryPercent > st.minBatteryPercent
+            && st.adapterControlAvailable
+        let canRechargeNow = isManaged
+            && (st.cyclePhase == .discharging || st.cyclePhase == .holding)
+            && !st.pendingRestore
+            && hasBatt
+            && st.batteryPercent < st.maxBatteryPercent
 
-            HStack(spacing: 4) {
-                ForEach(modes, id: \.id) { item in
-                    let isActive = (item.mode == activeMode)
-                    let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
-                        || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
-                    modeButton(
-                        id: item.id,
-                        title: item.title,
-                        active: isActive,
-                        fg: activeFg,
-                        disabled: vm.isBusy || needsAdapter,
-                        slideAnim: slideAnim
-                    ) {
-                        if item.mode == .off && !isActive {
-                            rangeCtl.cancelDrag()
-                            if prefs.isConfirmDismissed(.off) {
-                                ui.clearPendingConfirm()
-                                vm.setDisplayMode(.off)
+        return VStack(spacing: 6) {
+            ZStack(alignment: .leading) {
+                GeometryReader { geo in
+                    let gap: CGFloat = 4
+                    let count = CGFloat(modes.count)
+                    let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(activeFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(activeStroke, lineWidth: 1)
+                        )
+                        .frame(width: segW, height: 28)
+                        .offset(x: CGFloat(selectedIndex) * (segW + gap))
+                        .animation(slideAnim, value: selectedIndex)
+                        .animation(slideAnim, value: isChargingFlow)
+                }
+                .frame(height: 28)
+                .allowsHitTesting(false)
+
+                HStack(spacing: 4) {
+                    ForEach(modes, id: \.id) { item in
+                        let isActive = (item.mode == activeMode)
+                        let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
+                            || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
+                        modeButton(
+                            id: item.id,
+                            title: item.title,
+                            active: isActive,
+                            fg: activeFg,
+                            disabled: vm.isBusy || needsAdapter,
+                            slideAnim: slideAnim
+                        ) {
+                            if item.mode == .off && !isActive {
+                                rangeCtl.cancelDrag()
+                                if prefs.isConfirmDismissed(.off) {
+                                    ui.clearPendingConfirm()
+                                    vm.setDisplayMode(.off)
+                                } else {
+                                    ui.requestConfirm(.off)
+                                }
                             } else {
-                                ui.requestConfirm(.off)
+                                if !isActive { rangeCtl.cancelDrag() }
+                                ui.clearPendingConfirm()
+                                vm.setDisplayMode(item.mode)
                             }
-                        } else {
-                            if !isActive { rangeCtl.cancelDrag() }
-                            ui.clearPendingConfirm()
-                            vm.setDisplayMode(item.mode)
                         }
                     }
                 }
             }
+
+            HStack(spacing: 6) {
+                quickActionButton(
+                    id: "quick-discharge-now",
+                    icon: "bolt.slash.fill",
+                    title: prefs.t("立即放电", "Discharge Now"),
+                    active: isDischargingActive,
+                    accentColor: theme.red,
+                    accentSoft: theme.redSoft,
+                    disabled: vm.isBusy || !canDischargeNow,
+                    helpText: prefs.t("在区间循环中立即阻断外电并放电", "Block AC and discharge now in Range Cycle mode")
+                ) {
+                    rangeCtl.cancelDrag()
+                    if prefs.isConfirmDismissed(.dischargeNow) {
+                        ui.clearPendingConfirm()
+                        vm.forceDischarge()
+                    } else {
+                        ui.requestConfirm(.dischargeNow)
+                    }
+                }
+
+                quickActionButton(
+                    id: "quick-recharge-now",
+                    icon: "bolt.fill",
+                    title: prefs.t("立即回充", "Recharge Now"),
+                    active: isRechargingActive,
+                    accentColor: theme.green,
+                    accentSoft: theme.greenSoft,
+                    disabled: vm.isBusy || !canRechargeNow,
+                    helpText: prefs.t("暂停放电，立即回充至 \(st.maxBatteryPercent)%", "Pause discharging and recharge to \(st.maxBatteryPercent)%")
+                ) {
+                    rangeCtl.cancelDrag()
+                    ui.clearPendingConfirm()
+                    vm.forceRecharge()
+                }
+            }
         }
-        .padding(5)
+        .padding(6)
         .background(theme.card)
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func quickActionButton(
+        id: String,
+        icon: String,
+        title: String,
+        active: Bool,
+        accentColor: Color,
+        accentSoft: Color,
+        disabled: Bool,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isVisuallyDisabled = disabled && !active
+        return SurfaceButton(
+            id: id,
+            ui: ui,
+            cornerRadius: 7,
+            normalFill: active ? accentSoft : theme.pill,
+            hoverFill: active ? accentSoft : theme.pillHover,
+            pressedFill: active ? accentSoft : theme.pillHover,
+            border: active ? accentColor.opacity(0.45) : theme.subtleBorder,
+            hoverBorder: active ? accentColor.opacity(0.45) : theme.subtleHoverBorder,
+            pressScale: active ? 1.0 : 0.985,
+            disabled: isVisuallyDisabled,
+            action: {
+                if !active && !disabled {
+                    action()
+                }
+            }
+        ) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(active ? accentColor : theme.fg2)
+            .frame(maxWidth: .infinity)
+            .frame(height: 27)
+        }
+        .help(helpText)
     }
 
     private func modeButton(
@@ -1023,8 +1250,195 @@ struct PowerPanelView: View {
                 .animation(slideAnim, value: active)
                 .padding(.horizontal, 3)
                 .frame(maxWidth: .infinity)
-                .frame(height: 30)
+                .frame(height: 28)
         }
+    }
+
+    private func rangeAndClamshellCard(_ st: PowerStatus) -> some View {
+        let minPct = max(AppConstants.minAllowedBatteryPercent, min(80, st.minBatteryPercent))
+        let maxPct = max(30, min(100, st.maxBatteryPercent))
+        let normalMax = max(50, min(100, st.normalMaxBatteryPercent))
+        let maxAllowedMin = min(80, maxPct - 20)
+        let minAllowedMax = max(30, minPct + 20)
+        let keepAwake = st.clamshellKeepAwake
+        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
+        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(prefs.t("充放电区间与唤醒", "Range & Clamshell"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.muted)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                SurfaceButton(
+                    id: "card-clamshell-toggle",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: keepAwake ? theme.accentSoft : theme.pill,
+                    hoverFill: keepAwake ? theme.accentSoft.opacity(0.85) : theme.pillHover,
+                    border: keepAwake ? theme.accent.opacity(0.45) : theme.subtleBorder,
+                    hoverBorder: keepAwake ? theme.accent.opacity(0.70) : theme.subtleHoverBorder,
+                    disabled: vm.isBusy,
+                    action: {
+                        vm.setClamshell(!keepAwake)
+                    }
+                ) {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(keepAwake ? theme.accent : theme.muted)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(prefs.t(
+                            "合盖保持唤醒: \(keepAwake ? "开启" : "关闭")",
+                            "Keep Awake Closed: \(keepAwake ? "ON" : "OFF")"
+                        ))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(keepAwake ? theme.accent : theme.fg2)
+                        .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                }
+                .help(prefs.t(
+                    "阻断供电期间阻止合盖休眠，拔线或停用控电后自动恢复系统设置",
+                    "Prevents sleep on lid close while AC is blocked; restores automatically on unplug or restore"
+                ))
+            }
+
+            HStack(spacing: 6) {
+                boundStepperCell(
+                    id: "step-min",
+                    label: prefs.t("保护下限", "Min Floor"),
+                    value: minPct,
+                    low: AppConstants.minAllowedBatteryPercent,
+                    high: maxAllowedMin
+                ) { nextMin in
+                    rangeCtl.cancelDrag()
+                    vm.setRangeConfig(
+                        minPercent: nextMin,
+                        maxPercent: maxPct,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
+                }
+
+                boundStepperCell(
+                    id: "step-max",
+                    label: prefs.t("目标上限", "Max Target"),
+                    value: maxPct,
+                    low: minAllowedMax,
+                    high: 100
+                ) { nextMax in
+                    rangeCtl.cancelDrag()
+                    vm.setRangeConfig(
+                        minPercent: minPct,
+                        maxPercent: nextMax,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
+                }
+
+                boundStepperCell(
+                    id: "step-normal-max",
+                    label: prefs.t("充电上限", "Charge Limit"),
+                    value: normalMax,
+                    low: 50,
+                    high: 100
+                ) { nextCap in
+                    rangeCtl.cancelDrag()
+                    vm.setNormalMaxConfig(
+                        nextCap,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
+                }
+            }
+
+            Text(prefs.t(
+                "上下限间隔需 >= 20%（下限 10–80%，上限 30–100%）",
+                "Requires Max - Min >= 20% (10–80% floor, 30–100% ceiling)."
+            ))
+            .font(.system(size: 10, weight: .regular))
+            .foregroundColor(theme.faint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+        }
+        .padding(9)
+        .background(theme.card)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func boundStepperCell(
+        id: String,
+        label: String,
+        value: Int,
+        low: Int,
+        high: Int,
+        onStep: @escaping (Int) -> Void
+    ) -> some View {
+        let canDec = !vm.isBusy && value > low
+        let canInc = !vm.isBusy && value < high
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(theme.muted)
+                .lineLimit(1)
+
+            HStack(spacing: 2) {
+                SurfaceButton(
+                    id: "\(id)-dec",
+                    ui: ui,
+                    cornerRadius: 5,
+                    normalFill: theme.pill,
+                    hoverFill: theme.pillHover,
+                    border: theme.subtleBorder,
+                    hoverBorder: theme.subtleHoverBorder,
+                    disabled: !canDec,
+                    action: { onStep(max(low, value - 5)) }
+                ) {
+                    Text("−")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(theme.fg2)
+                        .frame(width: 21, height: 20)
+                }
+
+                Spacer(minLength: 1)
+
+                Text("\(value)%")
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundColor(theme.fg)
+                    .lineLimit(1)
+
+                Spacer(minLength: 1)
+
+                SurfaceButton(
+                    id: "\(id)-inc",
+                    ui: ui,
+                    cornerRadius: 5,
+                    normalFill: theme.pill,
+                    hoverFill: theme.pillHover,
+                    border: theme.subtleBorder,
+                    hoverBorder: theme.subtleHoverBorder,
+                    disabled: !canInc,
+                    action: { onStep(min(high, value + 5)) }
+                ) {
+                    Text("+")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(theme.fg2)
+                        .frame(width: 21, height: 20)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(theme.card2)
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(theme.line2, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func isPendingConfirmApplicable(_ action: HighImpactAction, status st: PowerStatus) -> Bool {
@@ -1204,7 +1618,7 @@ struct PowerPanelView: View {
                 }
                 .font(.system(size: 9.5).monospacedDigit())
                 .foregroundColor(theme.faint)
-                .frame(width: 26, height: 58)
+                .frame(width: 26, height: 44)
 
                 ZStack(alignment: .bottomLeading) {
                     VStack {
@@ -1214,7 +1628,7 @@ struct PowerPanelView: View {
                         Spacer()
                         dashedLine
                     }
-                    .frame(height: 58)
+                    .frame(height: 44)
 
                     HStack(alignment: .bottom, spacing: 2.5) {
                         let padCount = max(0, 36 - samples.count)
@@ -1231,9 +1645,9 @@ struct PowerPanelView: View {
                                 Spacer(minLength: 0)
                                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                                     .fill(barColor.opacity(isHov ? 1.0 : (theme.isDark ? 0.80 : 0.86)))
-                                    .frame(height: max(3.0, CGFloat(ratio) * 56.0))
+                                    .frame(height: max(3.0, CGFloat(ratio) * 42.0))
                             }
-                            .frame(maxWidth: .infinity, maxHeight: 58)
+                            .frame(maxWidth: .infinity, maxHeight: 44)
                             .background(isHov ? theme.chartHoverBg : theme.hitGhost)
                             .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .contentShape(Rectangle())
@@ -1246,7 +1660,7 @@ struct PowerPanelView: View {
                             }
                         }
                     }
-                    .frame(height: 58, alignment: .bottom)
+                    .frame(height: 44, alignment: .bottom)
                 }
             }
         }
