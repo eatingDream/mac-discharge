@@ -1261,6 +1261,8 @@ struct PowerPanelView: View {
         let maxAllowedMin = min(80, maxPct - 20)
         let minAllowedMax = max(30, minPct + 20)
         let keepAwake = st.clamshellKeepAwake
+        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
+        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1314,7 +1316,12 @@ struct PowerPanelView: View {
                     high: maxAllowedMin
                 ) { nextMin in
                     rangeCtl.cancelDrag()
-                    vm.setRangeConfig(minPercent: nextMin, maxPercent: maxPct)
+                    vm.setRangeConfig(
+                        minPercent: nextMin,
+                        maxPercent: maxPct,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
                 }
 
                 boundStepperCell(
@@ -1325,7 +1332,12 @@ struct PowerPanelView: View {
                     high: 100
                 ) { nextMax in
                     rangeCtl.cancelDrag()
-                    vm.setRangeConfig(minPercent: minPct, maxPercent: nextMax)
+                    vm.setRangeConfig(
+                        minPercent: minPct,
+                        maxPercent: nextMax,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
                 }
 
                 boundStepperCell(
@@ -1336,7 +1348,11 @@ struct PowerPanelView: View {
                     high: 100
                 ) { nextCap in
                     rangeCtl.cancelDrag()
-                    vm.setNormalMaxConfig(nextCap)
+                    vm.setNormalMaxConfig(
+                        nextCap,
+                        expectedInstanceId: expInst,
+                        expectedStateRev: expRev
+                    )
                 }
             }
 

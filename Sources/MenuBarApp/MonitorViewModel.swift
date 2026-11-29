@@ -580,14 +580,23 @@ final class MonitorViewModel: ObservableObject {
         }
     }
 
-    func setRangeConfig(minPercent: Int, maxPercent: Int) {
+    func setRangeConfig(
+        minPercent: Int,
+        maxPercent: Int,
+        expectedInstanceId: String? = nil,
+        expectedStateRev: UInt64? = nil
+    ) {
         guard let st = currentStatusSnapshot, !isBusy else { return }
         guard AppConfig.isValidRange(min: minPercent, max: maxPercent) else { return }
+        let expInst = expectedInstanceId ?? (st.apiVersion >= 2 ? st.instanceId : nil)
+        let expRev = expectedStateRev ?? (st.apiVersion >= 2 ? st.stateRev : nil)
+        if let expRev = expRev, st.apiVersion >= 2, st.stateRev != expRev {
+            refresh(force: true)
+            return
+        }
         if st.minBatteryPercent == minPercent && st.maxBatteryPercent == maxPercent {
             return
         }
-        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
-        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
         let req = IPCRequest(
             command: "set_config",
             minBatteryPercent: minPercent,
@@ -598,16 +607,24 @@ final class MonitorViewModel: ObservableObject {
         sendControlMutation(req, defaultZh: "设置电量区间失败", defaultEn: "Failed to save battery range")
     }
 
-    func setNormalMaxConfig(_ normalMax: Int) {
+    func setNormalMaxConfig(
+        _ normalMax: Int,
+        expectedInstanceId: String? = nil,
+        expectedStateRev: UInt64? = nil
+    ) {
         guard let st = currentStatusSnapshot, !isBusy else { return }
         guard AppConfig.isValidNormalMaxPercent(normalMax) else { return }
+        let expInst = expectedInstanceId ?? (st.apiVersion >= 2 ? st.instanceId : nil)
+        let expRev = expectedStateRev ?? (st.apiVersion >= 2 ? st.stateRev : nil)
+        if let expRev = expRev, st.apiVersion >= 2, st.stateRev != expRev {
+            refresh(force: true)
+            return
+        }
         if st.normalMaxBatteryPercent == normalMax
             && st.normalCeilingEnabled == (normalMax < 100)
             && !st.controlOff {
             return
         }
-        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
-        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
         let req = IPCRequest(
             command: "set_config",
             normalMaxBatteryPercent: normalMax,
