@@ -744,7 +744,11 @@ struct BatteryRangeBarView: View {
                     return L10n.t(lang, " · 外电直通 \(sNormMax)%", " · AC Hold \(sNormMax)%")
                 }
                 if status.adapterBlocked {
-                    return L10n.t(lang, " · 限充 \(max(0, sNormMax - 3))~\(sNormMax)%", " · Cap \(max(0, sNormMax - 3))–\(sNormMax)%")
+                    let capMin = max(0, sNormMax - 3)
+                    if let t = timeStr {
+                        return L10n.t(lang, " · 剩余 \(t) · 限充 \(capMin)~\(sNormMax)%", " · \(t) left · Cap \(capMin)–\(sNormMax)%")
+                    }
+                    return L10n.t(lang, " · 限充 \(capMin)~\(sNormMax)%", " · Cap \(capMin)–\(sNormMax)%")
                 }
             }
 

@@ -1357,8 +1357,8 @@ struct PowerPanelView: View {
             Rectangle().fill(theme.line2).frame(height: 1)
 
             Text(prefs.t(
-                "上下限间隔需 >= 20%（下限 10–80%，上限 30–100%）",
-                "Requires Max - Min >= 20% (10–80% floor, 30–100% ceiling)."
+                "上下限间隔需 ≥ 20%（下限 10–80%，上限 30–100%）",
+                "Requires Max − Min ≥ 20% (10–80% floor, 30–100% ceiling)."
             ))
             .font(.system(size: 12, weight: .regular))
             .foregroundColor(theme.faint)
