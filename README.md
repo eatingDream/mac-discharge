@@ -21,7 +21,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mac-discharge-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/mac-discharge-light.png">
-  <img src="docs/images/mac-discharge-dark.png" alt="MacDischarge Menu Bar Panel" width="340">
+  <img src="docs/images/mac-discharge-dark.png" alt="MacDischarge Menu Bar Panel" width="356">
 </picture>
 
 </div>
@@ -38,7 +38,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 | **Strict Privilege Separation** | Only `/usr/local/libexec/mac-discharge-daemon` accesses `AppleSMC` and `SleepGuard`; `MacDischarge.app` and `mac-discharge` link zero `IOKit.framework` or `smc_open` symbols. |
 | **`LOCAL_PEERTOKEN` + `CDHash` Auth** | Mutating Unix socket commands verify kernel `audit_token_t` and SHA-256 `CDHash` against root-owned `allowed_clients.json`, preventing unapproved local client tampering. |
 | **4-Mode Control & Adaptive Bar** | **Range Cycle** (`min 10–80%`, `max 30–100%`, gap `>= 20%`) with **Discharge Now** / **Recharge Now** quick actions, **Charge Limit** (`50–100%`, default `95%`), **Full 100%**, and **Off**, plus direct steppers and **Keep Awake Closed** toggle. |
-| **Battery Health & Live Pills** | Displays **System Health** (`NominalChargeCapacity`), **True Health** (`AppleRawMaxCapacity`), cycle count, remaining time, live SMC/SleepGuard pills, battery temperature (`°C`), and a 36-sample wattage trend chart. |
+| **Battery Health & Live Telemetry** | Displays **System Health** (`NominalChargeCapacity`), **True Health** (`AppleRawMaxCapacity`), cycle count, remaining time, live SMC/SleepGuard status, battery temperature (`°C`), and a 36-sample wattage trend chart. |
 | **Hardware Thermal Cutoff** | Monitors `AppleSmartBatteryPack` temperature (`0.01 °C`) and `ProcessInfo.thermalState`; restores AC immediately at `>= 45 °C`, `.critical`, or clamshell `.serious`, unlocking only at `<= 41 °C`. |
 | **`<0.03%` Event-Driven Idle Overhead** | Driven by `IOPSNotification`, `IORegisterForSystemPower`, and coalesced timers (`30s` idle / `5s` active / `2s` near floor) with cached SMC `KEYINFO` and USB-PD lookups. |
 | **`Clam Guard` Coexistence** | Non-clobbering `SleepGuard` tracks external `SleepDisabled` ownership—never overriding `Clam Guard` on release or forcing sleep settings back on mid-session external clear. |
