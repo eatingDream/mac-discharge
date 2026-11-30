@@ -42,13 +42,30 @@ struct SettingsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(spacing: 0) {
+                let ipcLang = IPCLanguage.from(prefs.t("zh", "en"))
+                let sleepState = vm.status?.clamshellSleepDisplayState ?? .offUnmanaged
+                let sleepBadge = vm.status.map { st -> (String, Color, Color) in
+                    let label = st.localizedClamshellBadge(lang: ipcLang)
+                    switch sleepState {
+                    case .activeManaged:
+                        return (label, theme.green, theme.greenSoft)
+                    case .activeExternalManagedOn, .activeExternalUnmanaged:
+                        return (label, theme.accent, theme.accentSoft)
+                    case .standbyManaged:
+                        return (label, theme.amber, theme.amberSoft)
+                    case .offUnmanaged:
+                        return (label, theme.muted, theme.pill)
+                    }
+                }
+                let sleepDetail = vm.status?.localizedClamshellDetail(lang: ipcLang)
                 settingRow(
                     id: "set-clamshell",
                     title: prefs.t("合盖保持唤醒", "Keep Awake Closed"),
                     hint: prefs.t(
-                        "阻断供电期间阻止合盖休眠，拔线或停用控电后自动恢复系统设置",
-                        "Prevents sleep on lid close while AC input is blocked; restores system sleep automatically on unplug or restore"
+                        "\(sleepDetail.map { "\($0)。" } ?? "")右侧开关控制是否由 MacDischarge 在阻断供电期间自动托管防休眠，恢复供电后自动还原（不覆盖外部常驻设置）",
+                        "\(sleepDetail.map { "\($0). " } ?? "")Toggle controls whether MacDischarge auto-manages sleep prevention while AC input is blocked without clobbering external settings"
                     ),
+                    badge: sleepBadge,
                     isOn: vm.status?.clamshellKeepAwake ?? false,
                     disabled: vm.isBusy || vm.status == nil
                 ) { next in
@@ -158,6 +175,7 @@ struct SettingsView: View {
         id: String,
         title: String,
         hint: String,
+        badge: (String, Color, Color)? = nil,
         isOn: Bool,
         disabled: Bool,
         onToggle: @escaping (Bool) -> Void
@@ -175,13 +193,23 @@ struct SettingsView: View {
                 disabled: disabled,
                 action: { onToggle(!isOn) }
             ) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(title)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(theme.fg)
                         .lineLimit(1)
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
+
+                    if let (bLabel, bFg, bBg) = badge {
+                        Text(bLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(bFg)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(bBg))
+                    }
 
                     ZStack(alignment: isOn ? .trailing : .leading) {
                         Capsule()

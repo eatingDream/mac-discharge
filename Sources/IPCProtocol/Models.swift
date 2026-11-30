@@ -286,6 +286,14 @@ public enum PhysicalPowerFlow: String, Equatable {
     case dischargingOrBlocked
 }
 
+public enum ClamshellSleepDisplayState: String, Codable, Equatable {
+    case activeManaged
+    case activeExternalManagedOn
+    case activeExternalUnmanaged
+    case standbyManaged
+    case offUnmanaged
+}
+
 public struct PowerStatus: Codable, Equatable {
     public var apiVersion: Int
     public var daemonRunning: Bool
@@ -621,6 +629,56 @@ public struct PowerStatus: Codable, Equatable {
             return .chargingOrHoldingAC
         }
         return .dischargingOrBlocked
+    }
+
+    public var clamshellSleepDisplayState: ClamshellSleepDisplayState {
+        if sleepDisabledActive {
+            if sleepGuardHeldByUs {
+                return .activeManaged
+            }
+            return clamshellKeepAwake ? .activeExternalManagedOn : .activeExternalUnmanaged
+        }
+        return clamshellKeepAwake ? .standbyManaged : .offUnmanaged
+    }
+
+    public func localizedClamshellBadge(lang: IPCLanguage) -> String {
+        switch clamshellSleepDisplayState {
+        case .activeManaged:
+            return lang == .zh ? "已生效 · 本机托管" : "Active · Managed"
+        case .activeExternalManagedOn:
+            return lang == .zh ? "已生效 · 外部常驻" : "Active · External"
+        case .activeExternalUnmanaged:
+            return lang == .zh ? "已生效 · 外部开启" : "Active · External"
+        case .standbyManaged:
+            return lang == .zh ? "待命 · 放电托管" : "Standby · Managed"
+        case .offUnmanaged:
+            return lang == .zh ? "未开启 · 未托管" : "Off · Unmanaged"
+        }
+    }
+
+    public func localizedClamshellDetail(lang: IPCLanguage) -> String {
+        switch clamshellSleepDisplayState {
+        case .activeManaged:
+            return lang == .zh
+                ? "已生效 · 本服务托管中（恢复供电后自动还原系统休眠）"
+                : "Active · Managed by MacDischarge (restores on AC)"
+        case .activeExternalManagedOn:
+            return lang == .zh
+                ? "已生效 · 外部已开启（本服务托管已开，不覆盖外部设置）"
+                : "Active · External owner (managed toggle on, non-clobbering)"
+        case .activeExternalUnmanaged:
+            return lang == .zh
+                ? "已生效 · 外部开启（未由本服务托管）"
+                : "Active · External owner (not managed by MacDischarge)"
+        case .standbyManaged:
+            return lang == .zh
+                ? "当前未生效 · 已开启放电托管（阻断供电时自动接管）"
+                : "Standby · Managed by MacDischarge (activates while blocking AC)"
+        case .offUnmanaged:
+            return lang == .zh
+                ? "未开启 · 未托管（合盖正常休眠）"
+                : "Off · Unmanaged (normal lid sleep)"
+        }
     }
 }
 

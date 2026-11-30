@@ -383,11 +383,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
         plugStateText = t(lang, "未插电源", "Unplugged")
     }
 
-    let clamshellText = st.clamshellKeepAwake
-        ? (st.sleepGuardHeldByUs
-            ? t(lang, "已开启（当前生效中）", "Enabled (currently active)")
-            : t(lang, "已开启（阻断时生效）", "Enabled (active while blocking)"))
-        : t(lang, "已关闭", "Disabled")
+    let clamshellText = st.localizedClamshellDetail(lang: lang)
     let battStr = st.batteryPercent >= 0 ? "\(st.batteryPercent)%" : t(lang, "未知", "Unknown")
     let tempLine = st.batteryTempC.map { String(format: "%.1f°C", $0) }
     let modeLabel = ceilingModeDisplay(st.ceilingMode, lang: lang)
