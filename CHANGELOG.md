@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.0](https://github.com/eatingDream/mac-discharge/compare/v2.1.1...v2.2.0) (2026-11-30)
+
+
+### Features
+
+* **ui,cli:** surface live clamshell sleep state and ownership across CLI and menu bar ([#9](https://github.com/eatingDream/mac-discharge/issues/9)) ([28387db](https://github.com/eatingDream/mac-discharge/commit/28387db162b7ed90669e9529c8f01c77d9f8d2e3))
+
+
+### Bug Fixes
+
+* **smc,ui:** reconcile live charging state, replace Off segment with Active toggle, and refresh screenshots ([#12](https://github.com/eatingDream/mac-discharge/issues/12)) ([ca57d0c](https://github.com/eatingDream/mac-discharge/commit/ca57d0c13ea0aa5798148a6de9e1507855c03a80))
+* **ui:** disable active cycle action buttons and clarify floor/ceiling labels ([#13](https://github.com/eatingDream/mac-discharge/issues/13)) ([4b88336](https://github.com/eatingDream/mac-discharge/commit/4b88336faa7224fca310cde56e0726e62b3b2969))
+
 ## [2.1.1](https://github.com/eatingDream/mac-discharge/compare/v2.1.0...v2.1.1) (2026-11-29)
 
 
