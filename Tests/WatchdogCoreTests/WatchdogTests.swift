@@ -1784,6 +1784,114 @@ private enum WatchdogTestCases {
         )
         check(!stLaggingDischarge.isEffectivelyCharging, "adapterBlocked or negative batteryWatts marks isEffectivelyCharging false despite IsCharging lag")
     }
+
+    static func fileStoresRoundTripPermissionsAndSymlinkRejection() throws {
+        let rootDir = FileManager.default.temporaryDirectory.appendingPathComponent("md-filestores-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let storeDir = rootDir.appendingPathComponent("nested-support")
+        let cfgPath = storeDir.appendingPathComponent("config.json").path
+        let rtPath = storeDir.appendingPathComponent("runtime_state.json").path
+        let victimPath = rootDir.appendingPathComponent("victim.json").path
+
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        let victimOriginal = #"{"minBatteryPercent":75,"maxBatteryPercent":95,"normalMaxBatteryPercent":100,"clamshellKeepAwake":true}"#.data(using: .utf8)!
+        try victimOriginal.write(to: URL(fileURLWithPath: victimPath))
+        chmod(victimPath, 0o644)
+
+        let cfgStore = FileConfigStore(path: cfgPath)
+        check(cfgStore.load() == AppConfig(), "missing config returns default AppConfig")
+
+        let expectedCfg = AppConfig(minBatteryPercent: 25, maxBatteryPercent: 80, normalMaxBatteryPercent: 90, clamshellKeepAwake: true)
+        try cfgStore.save(expectedCfg)
+        check(cfgStore.load() == expectedCfg, "FileConfigStore round-trips saved AppConfig")
+
+        var cfgStat = stat()
+        check(lstat(cfgPath, &cfgStat) == 0, "config.json exists on disk")
+        check((cfgStat.st_mode & 0o777) == 0o600, "config.json enforces 0600 permissions (got \(String(cfgStat.st_mode & 0o777, radix: 8)))")
+
+        // Overwriting a world-readable 0644 config.json restores strict 0600 permissions
+        chmod(cfgPath, 0o644)
+        let updatedCfg = AppConfig(minBatteryPercent: 30, maxBatteryPercent: 85, normalMaxBatteryPercent: 95, clamshellKeepAwake: false)
+        try cfgStore.save(updatedCfg)
+        check(lstat(cfgPath, &cfgStat) == 0 && (cfgStat.st_mode & 0o777) == 0o600, "re-saving config.json resets permissions to 0600")
+        check(cfgStore.load() == updatedCfg, "FileConfigStore round-trips updated AppConfig")
+
+        // FileRuntimeStateStore round-trip, 0600 permissions, corrupt detection, and clear
+        let rtStore = FileRuntimeStateStore(path: rtPath)
+        check(rtStore.load() == .missing, "missing runtime_state.json returns .missing")
+
+        let expectedRt = RuntimeState(
+            controlMode: .managed,
+            cyclePhase: .recharging,
+            pendingRestore: false,
+            normalCeilingEnabled: true,
+            controlOff: false,
+            cycleTransition: "hit_floor",
+            autoRestoredReason: "low_battery_floor",
+            autoRestoredAtPercent: 30,
+            autoRestoredAtISO: "2026-11-30T12:00:00Z",
+            updatedAtISO: "2026-11-30T12:00:05Z"
+        )
+        try rtStore.save(expectedRt)
+        var rtStat = stat()
+        check(lstat(rtPath, &rtStat) == 0, "runtime_state.json exists on disk")
+        check((rtStat.st_mode & 0o777) == 0o600, "runtime_state.json enforces 0600 permissions (got \(String(rtStat.st_mode & 0o777, radix: 8)))")
+        check(rtStore.load() == .loaded(expectedRt), "FileRuntimeStateStore round-trips RuntimeState")
+
+        chmod(rtPath, 0o644)
+        try rtStore.save(expectedRt)
+        check(lstat(rtPath, &rtStat) == 0 && (rtStat.st_mode & 0o777) == 0o600, "re-saving runtime_state.json resets permissions to 0600")
+
+        let leftoverTemps = (try? FileManager.default.contentsOfDirectory(atPath: storeDir.path))?.filter { $0.contains(".tmp.") } ?? []
+        check(leftoverTemps.isEmpty, "atomic writes leave zero temporary files")
+
+        try "{corrupt".data(using: .utf8)!.write(to: URL(fileURLWithPath: rtPath))
+        check(rtStore.load() == .corrupt, "corrupt runtime_state.json returns .corrupt")
+        rtStore.clear()
+        check(rtStore.load() == .missing, "clear removes runtime_state.json")
+
+        // Symlink target rejection for FileConfigStore & FileRuntimeStateStore (zero victim mutation)
+        _ = unlink(cfgPath)
+        check(symlink(victimPath, cfgPath) == 0, "created config symlink")
+        check(cfgStore.load() == AppConfig(), "FileConfigStore.load rejects symlink target and falls back to default AppConfig")
+        var cfgSymRejected = false
+        do {
+            try cfgStore.save(expectedCfg)
+        } catch let err as NSError {
+            cfgSymRejected = (err.domain == NSPOSIXErrorDomain && err.code == Int(ELOOP))
+        }
+        check(cfgSymRejected, "FileConfigStore.save rejects symlink target with ELOOP")
+        _ = unlink(cfgPath)
+
+        check(symlink(victimPath, rtPath) == 0, "created runtime_state symlink")
+        check(rtStore.load() == .corrupt, "FileRuntimeStateStore.load rejects symlink target as .corrupt")
+        var rtSymRejected = false
+        do {
+            try rtStore.save(expectedRt)
+        } catch let err as NSError {
+            rtSymRejected = (err.domain == NSPOSIXErrorDomain && err.code == Int(ELOOP))
+        }
+        check(rtSymRejected, "FileRuntimeStateStore.save rejects symlink target with ELOOP")
+        _ = unlink(rtPath)
+
+        // Symlinked parent directory rejection
+        let symDirPath = rootDir.appendingPathComponent("sym-dir").path
+        check(symlink(storeDir.path, symDirPath) == 0, "created symlink parent directory")
+        let symDirStore = FileConfigStore(path: symDirPath + "/config.json")
+        var dirSymRejected = false
+        do {
+            try symDirStore.save(expectedCfg)
+        } catch let err as NSError {
+            dirSymRejected = (err.domain == NSPOSIXErrorDomain && err.code == Int(ELOOP))
+        }
+        check(dirSymRejected, "FileConfigStore.save rejects symlinked parent directory with ELOOP")
+
+        var victimStat = stat()
+        check(lstat(victimPath, &victimStat) == 0 && (victimStat.st_mode & 0o777) == 0o644, "symlink target permissions remain untouched")
+        let victimAfter = try Data(contentsOf: URL(fileURLWithPath: victimPath))
+        check(victimAfter == victimOriginal, "symlink target contents remain untouched")
+    }
 }
 
 #if canImport(XCTest)
@@ -1812,6 +1920,7 @@ final class WatchdogTests: XCTestCase {
     func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     func testCrossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     func testManualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
+    func testFileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1841,6 +1950,7 @@ struct WatchdogTests {
     @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     @Test func crossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     @Test func manualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
+    @Test func fileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

@@ -50,7 +50,7 @@ Intel Macs (`x86_64`, including T2 models) and desktop Macs without an internal 
 
 | macOS Version | Architecture | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **macOS 27 (Golden Gate)** | Apple Silicon (`arm64`) | **Verified on live hardware** (`27.2.1`) | Live-tested on M1 Pro (`CHIE` AC blocking, USB-C PD telemetry, unified menu bar UI, `22/22` tests + `MAC_DISCHARGE_LIVE_HW=1 ./scripts/test.sh`). On firmware where `CH0C`/`CH0B`/`CHTE` are gated, ceiling control automatically uses `CHIE` cycling / cap-hold. |
+| **macOS 27 (Golden Gate)** | Apple Silicon (`arm64`) | **Verified on live hardware** (`27.2.1`) | Live-tested on M1 Pro (`CHIE` AC blocking, USB-C PD telemetry, unified menu bar UI, `26/26` tests + `MAC_DISCHARGE_LIVE_HW=1 ./scripts/test.sh`). On firmware where `CH0C`/`CH0B`/`CHTE` are gated, ceiling control automatically uses `CHIE` cycling / cap-hold. |
 | **macOS 15 (Sequoia)** | Apple Silicon (`arm64`) | **CI-verified & API/ABI compatible** | Compiled and unit-tested in GitHub Actions (`macos-15`); AppleSMC key set matches. |
 | **macOS 13 (Ventura) – macOS 14 (Sonoma), macOS 26 (Tahoe)** | Apple Silicon (`arm64`) | **Compatible (API & AppleSMC ABI)** | Deployment target is `macOS 13.0` (`minos 13.0`); runtime probes both legacy (`CH0I`/`CH0J`, `CH0B`/`CH0C`) and Tahoe+ (`CHIE`, 4-byte `CHTE`) keys. macOS 14+ uses 120 Hz `CADisplayLink` panel glide; macOS 13 uses a 60 Hz fallback timer. *(Not live-tested on physical hardware for these releases — community reports welcome.)* |
 | **macOS 12 (Monterey) & earlier** | Any | **Unsupported** | Below `macOS 13.0` deployment target (`NSHostingController.sizingOptions` required); OS is EOL. |
