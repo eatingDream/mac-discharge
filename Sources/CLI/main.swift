@@ -139,7 +139,7 @@ private func printUsage(lang: IPCLanguage) {
               修改区间 [min, max]（max - min >= 20）、充电上限（50~100%，100=充满 100%）或合盖保持唤醒开关
 
           mac-discharge upgrade [--check] [--yes] [--json]
-              检查 GitHub Releases 最新版本，或校验 SHA-256 与归档安全后提权升级
+              检查 GitHub Releases 最新版本，或校验归档安全后提权升级
 
           mac-discharge version
               查看前台 CLI 与后台服务版本
@@ -180,7 +180,7 @@ private func printUsage(lang: IPCLanguage) {
               Update Range Cycle [min, max] (gap >= 20), Charge Limit (50-100; 100 = Full 100%), or Keep Awake Closed
 
           mac-discharge upgrade [--check] [--yes] [--json]
-              Check GitHub Releases or verify SHA-256 & tar safety and upgrade with sudo
+              Check GitHub Releases or verify tar safety and upgrade with sudo
 
           mac-discharge version
               Show CLI version and running daemon handshake info
@@ -655,7 +655,6 @@ private struct UpgradeJSONPayload: Encodable {
     let currentVersion: String
     let remoteVersion: String?
     let updateAvailable: Bool
-    let sha256: String?
     let archiveName: String?
     let archiveURL: String?
     let htmlURL: String?
@@ -686,7 +685,6 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                     currentVersion: current,
                     remoteVersion: nil,
                     updateAvailable: false,
-                    sha256: nil,
                     archiveName: nil,
                     archiveURL: nil,
                     htmlURL: nil,
@@ -709,7 +707,6 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                     currentVersion: current,
                     remoteVersion: remote,
                     updateAvailable: false,
-                    sha256: nil,
                     archiveName: nil,
                     archiveURL: nil,
                     htmlURL: nil,
@@ -722,12 +719,11 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
 
         case .updateAvailable(let info):
             let currentTag = "v\(BuildVersion.version)"
-            let shortSha = String(info.expectedSHA256.prefix(12))
             if opts.checkOnly {
                 let msg = t(
                     lang,
-                    "发现新版本: \(info.tagName)（当前 \(currentTag)）· sha256:\(shortSha)",
-                    "Update available: \(info.tagName) (current: \(currentTag)) · sha256:\(shortSha)"
+                    "发现新版本: \(info.tagName)（当前 \(currentTag)）",
+                    "Update available: \(info.tagName) (current: \(currentTag))"
                 )
                 if opts.jsonOutput {
                     printUpgradeJSON(UpgradeJSONPayload(
@@ -735,7 +731,6 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                         currentVersion: currentTag,
                         remoteVersion: info.tagName,
                         updateAvailable: true,
-                        sha256: info.expectedSHA256,
                         archiveName: info.archiveName,
                         archiveURL: info.archiveURL.absoluteString,
                         htmlURL: info.htmlURL.absoluteString,
@@ -743,7 +738,7 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                     ))
                 } else {
                     print(msg)
-                    print(t(lang, "运行 'mac-discharge upgrade' 可校验签名并安装。", "Run 'mac-discharge upgrade' to verify and install."))
+                    print(t(lang, "运行 'mac-discharge upgrade' 可下载并安装。", "Run 'mac-discharge upgrade' to download and install."))
                 }
                 return 0
             }
@@ -755,8 +750,8 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                 }
                 let prompt = t(
                     lang,
-                    "确认将 MacDischarge 从 \(currentTag) 升级到 \(info.tagName)（sha256:\(shortSha)）？[y/N]: ",
-                    "Upgrade MacDischarge \(currentTag) -> \(info.tagName) (sha256:\(shortSha))? [y/N]: "
+                    "确认将 MacDischarge 从 \(currentTag) 升级到 \(info.tagName)？[y/N]: ",
+                    "Upgrade MacDischarge \(currentTag) -> \(info.tagName)? [y/N]: "
                 )
                 print(prompt, terminator: "")
                 fflush(stdout)
@@ -768,14 +763,14 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
             }
 
             if !opts.jsonOutput {
-                print(t(lang, "正在下载并校验 \(info.archiveName)…", "Downloading and verifying \(info.archiveName)…"))
+                print(t(lang, "正在下载并校验归档 \(info.archiveName)…", "Downloading and validating \(info.archiveName)…"))
             }
             let staged = try ReleaseUpdater.stageVerifiedRelease(info)
             if !opts.jsonOutput {
                 print(t(
                     lang,
-                    "SHA-256 与归档安全校验通过（\(shortSha)），正在通过 sudo 安装…",
-                    "Verified SHA-256 & archive safety (\(shortSha)). Running privileged installer via sudo…"
+                    "归档安全校验通过，正在通过 sudo 安装…",
+                    "Archive safety validated. Running privileged installer via sudo…"
                 ))
             }
             try ReleaseUpdater.runPrivilegedCLIUpgrade(staged: staged, noLaunch: false)
@@ -790,7 +785,6 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                     currentVersion: currentTag,
                     remoteVersion: info.tagName,
                     updateAvailable: false,
-                    sha256: info.expectedSHA256,
                     archiveName: info.archiveName,
                     archiveURL: info.archiveURL.absoluteString,
                     htmlURL: info.htmlURL.absoluteString,
