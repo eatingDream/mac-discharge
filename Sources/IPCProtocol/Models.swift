@@ -1,7 +1,7 @@
 import Foundation
 
 public enum BuildVersion {
-    public static let version = "2.3.1" // x-release-please-version
+    public static let version = "2.4.0" // x-release-please-version
     public static let apiVersion = 2
 }
 

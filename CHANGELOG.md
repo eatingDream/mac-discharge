@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.4.0](https://github.com/eatingDream/mac-discharge/compare/v2.3.1...v2.4.0) (2026-11-30)
+
+
+### Features
+
+* **upgrade:** add zero-prompt daemon self-upgrade and background auto-update ([#21](https://github.com/eatingDream/mac-discharge/issues/21)) ([e85aeea](https://github.com/eatingDream/mac-discharge/commit/e85aeea6fb55eb44849e34a0b1044f3cb2e61e5b))
+
 ## [2.3.1](https://github.com/eatingDream/mac-discharge/compare/v2.3.0...v2.3.1) (2026-11-30)
 
 
