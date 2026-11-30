@@ -1125,7 +1125,9 @@ struct PowerPanelView: View {
                 HStack(spacing: 8) {
                     dischargeOutlineButton(
                         active: isDischargingActive,
-                        disabled: vm.isBusy || !canDischargeNow
+                        disabled: vm.isBusy || !canDischargeNow,
+                        batteryPercent: st.batteryPercent,
+                        minPercent: st.minBatteryPercent
                     ) {
                         rangeCtl.cancelDrag()
                         if prefs.isConfirmDismissed(.dischargeNow) {
@@ -1140,6 +1142,7 @@ struct PowerPanelView: View {
                         active: isRechargingActive,
                         isPrimaryNext: isManaged && st.cyclePhase == .discharging && canRechargeNow,
                         disabled: vm.isBusy || !canRechargeNow,
+                        batteryPercent: st.batteryPercent,
                         maxPercent: st.maxBatteryPercent
                     ) {
                         rangeCtl.cancelDrag()
@@ -1173,22 +1176,47 @@ struct PowerPanelView: View {
     private func dischargeOutlineButton(
         active: Bool,
         disabled: Bool,
+        batteryPercent: Int,
+        minPercent: Int,
         action: @escaping () -> Void
     ) -> some View {
-        let isVisuallyDisabled = disabled && !active
+        let isVisuallyDisabled = disabled || active
+        let atFloor = !active && batteryPercent >= 0 && batteryPercent <= minPercent
+        let label: String = {
+            if active {
+                return prefs.t("放电中", "Discharging")
+            }
+            if atFloor {
+                return prefs.t("已达 \(minPercent)% 下限", "At \(minPercent)% Floor")
+            }
+            return prefs.t("立即放电", "Discharge Now")
+        }()
+        let helpText: String = {
+            if active {
+                return prefs.t("当前正在阻断外电并放电中", "Currently blocking AC and discharging")
+            }
+            if atFloor {
+                return prefs.t(
+                    "当前电量已达 \(minPercent)% 保护下限；回充至更高电量后可再次手动放电",
+                    "Battery is at or below \(minPercent)% floor; recharge higher to discharge again"
+                )
+            }
+            return prefs.t("在区间循环中立即阻断外电并放电", "Block AC and discharge now in Range Cycle mode")
+        }()
+
         return SurfaceButton(
             id: "quick-discharge-now",
             ui: ui,
             cornerRadius: 7,
             normalFill: theme.hitGhost,
-            hoverFill: active ? theme.hitGhost : theme.hoverTint,
-            pressedFill: active ? theme.hitGhost : theme.pressedTint,
-            border: (active || !disabled) ? theme.red.opacity(0.45) : theme.subtleBorder,
-            hoverBorder: (active || !disabled) ? theme.red.opacity(0.70) : theme.subtleHoverBorder,
-            pressScale: active ? 1.0 : 0.985,
+            hoverFill: isVisuallyDisabled ? theme.hitGhost : theme.hoverTint,
+            pressedFill: isVisuallyDisabled ? theme.hitGhost : theme.pressedTint,
+            border: !isVisuallyDisabled ? theme.red.opacity(0.45) : theme.subtleBorder,
+            hoverBorder: !isVisuallyDisabled ? theme.red.opacity(0.70) : theme.subtleHoverBorder,
+            pressScale: isVisuallyDisabled ? 1.0 : 0.985,
             disabled: isVisuallyDisabled,
             action: {
-                if !active && !disabled {
+                if !isVisuallyDisabled {
                     action()
                 }
             }
@@ -1196,43 +1224,68 @@ struct PowerPanelView: View {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.slash.fill")
                     .font(.system(size: 11, weight: .semibold))
-                Text(prefs.t("立即放电", "Discharge Now"))
+                Text(label)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.84)
             }
-            .foregroundColor((active || !disabled) ? theme.red : theme.muted)
+            .foregroundColor(!isVisuallyDisabled ? theme.red : theme.muted)
             .frame(maxWidth: .infinity)
             .frame(height: 30)
+            .padding(.horizontal, 6)
         }
-        .help(prefs.t("在区间循环中立即阻断外电并放电", "Block AC and discharge now in Range Cycle mode"))
+        .help(helpText)
     }
 
     private func rechargeActionButton(
         active: Bool,
         isPrimaryNext: Bool,
         disabled: Bool,
+        batteryPercent: Int,
         maxPercent: Int,
         action: @escaping () -> Void
     ) -> some View {
-        let isVisuallyDisabled = disabled && !active
+        let isVisuallyDisabled = disabled || active
+        let atCeiling = !active && batteryPercent >= maxPercent
         let normalBg = isPrimaryNext ? theme.accentSoft : theme.pill
         let hoverBg = isPrimaryNext ? theme.accentSoft.opacity(0.84) : theme.pillHover
         let border = isPrimaryNext ? theme.accent.opacity(0.45) : theme.subtleBorder
         let fg = isPrimaryNext ? theme.accent : (isVisuallyDisabled ? theme.muted : theme.fg2)
+        let label: String = {
+            if active {
+                return prefs.t("回充中", "Recharging")
+            }
+            if atCeiling {
+                return prefs.t("已达 \(maxPercent)% 上限", "At \(maxPercent)% Ceiling")
+            }
+            return prefs.t("立即回充", "Recharge Now")
+        }()
+        let helpText: String = {
+            if active {
+                return prefs.t("当前正在恢复供电并回充至 \(maxPercent)%", "Currently recharging toward \(maxPercent)%")
+            }
+            if atCeiling {
+                return prefs.t(
+                    "当前电量已达 \(maxPercent)% 目标上限；低于 \(maxPercent)% 可手动回充，如需停止放电保持供电请切换上方「充电上限」",
+                    "Already at \(maxPercent)% ceiling; unlocks below \(maxPercent)% or switch to Limit mode above"
+                )
+            }
+            return prefs.t("暂停放电，立即回充至 \(maxPercent)%", "Pause discharging and recharge to \(maxPercent)%")
+        }()
 
         return SurfaceButton(
             id: "quick-recharge-now",
             ui: ui,
             cornerRadius: 7,
             normalFill: normalBg,
-            hoverFill: hoverBg,
-            pressedFill: hoverBg,
+            hoverFill: isVisuallyDisabled ? normalBg : hoverBg,
+            pressedFill: isVisuallyDisabled ? normalBg : hoverBg,
             border: border,
             hoverBorder: isPrimaryNext ? theme.accent.opacity(0.70) : theme.subtleHoverBorder,
-            pressScale: active ? 1.0 : 0.985,
+            pressScale: isVisuallyDisabled ? 1.0 : 0.985,
             disabled: isVisuallyDisabled,
             action: {
-                if !active && !disabled {
+                if !isVisuallyDisabled {
                     action()
                 }
             }
@@ -1240,15 +1293,17 @@ struct PowerPanelView: View {
             HStack(spacing: 5) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 11, weight: .semibold))
-                Text(prefs.t("立即回充", "Recharge Now"))
+                Text(label)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.84)
             }
             .foregroundColor(fg)
             .frame(maxWidth: .infinity)
             .frame(height: 30)
+            .padding(.horizontal, 6)
         }
-        .help(prefs.t("暂停放电，立即回充至 \(maxPercent)%", "Pause discharging and recharge to \(maxPercent)%"))
+        .help(helpText)
     }
 
     private func modeButton(
