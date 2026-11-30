@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.1](https://github.com/eatingDream/mac-discharge/compare/v2.2.0...v2.2.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **build:** wire Release Please extra-files for BuildVersion and Info.plist ([#14](https://github.com/eatingDream/mac-discharge/issues/14)) ([f991f4c](https://github.com/eatingDream/mac-discharge/commit/f991f4c1c9b89b376d77842997e299d82108dcc7))
+
 ## [2.2.0](https://github.com/eatingDream/mac-discharge/compare/v2.1.1...v2.2.0) (2026-11-30)
 
 
