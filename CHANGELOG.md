@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.3.1](https://github.com/eatingDream/mac-discharge/compare/v2.3.0...v2.3.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **security:** enforce 0600 permissions and O_NOFOLLOW symlink checks on state files ([#20](https://github.com/eatingDream/mac-discharge/issues/20)) ([165da9f](https://github.com/eatingDream/mac-discharge/commit/165da9f0fddc01137c19e91a5645c0d16da7d240))
+
 ## [2.3.0](https://github.com/eatingDream/mac-discharge/compare/v2.2.1...v2.3.0) (2026-11-30)
 
 
