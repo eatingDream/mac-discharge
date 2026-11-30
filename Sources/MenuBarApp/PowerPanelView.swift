@@ -1031,6 +1031,7 @@ struct PowerPanelView: View {
 
                 Spacer(minLength: 4)
 
+                let canActivateControl = st.adapterControlAvailable || st.chargeInhibitAvailable
                 SurfaceButton(
                     id: "mode-control-toggle",
                     ui: ui,
@@ -1039,7 +1040,7 @@ struct PowerPanelView: View {
                     hoverFill: theme.hoverTint,
                     pressedFill: theme.pressedTint,
                     pressScale: 0.985,
-                    disabled: vm.isBusy
+                    disabled: vm.isBusy || (!controlEnabled && !canActivateControl)
                 ) {
                     rangeCtl.cancelDrag()
                     if controlEnabled {
@@ -1049,10 +1050,9 @@ struct PowerPanelView: View {
                         } else {
                             ui.requestConfirm(.off)
                         }
-                    } else {
+                    } else if canActivateControl {
                         ui.clearPendingConfirm()
-                        let canNormalCeiling = st.adapterControlAvailable || st.chargeInhibitAvailable
-                        vm.setDisplayMode(canNormalCeiling ? .normalCeiling : .full)
+                        vm.setDisplayMode(.normalCeiling)
                     }
                 } label: {
                     HStack(spacing: 6) {
