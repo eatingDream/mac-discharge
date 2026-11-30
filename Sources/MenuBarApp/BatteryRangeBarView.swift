@@ -668,9 +668,9 @@ struct BatteryRangeBarView: View {
 
     private let barTotalWidth: CGFloat = 308
     private let bodyWidth: CGFloat = RangeCtl.bodyWidth
-    private let bodyHeight: CGFloat = 20
-    private let zoneHeight: CGFloat = 26
-    private let innerHeight: CGFloat = 15
+    private let bodyHeight: CGFloat = 16
+    private let zoneHeight: CGFloat = 22
+    private let innerHeight: CGFloat = 11.5
 
     var body: some View {
         let theme = prefs.palette
@@ -815,17 +815,17 @@ struct BatteryRangeBarView: View {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 if hasBattery {
                     Text("\(pct)%")
-                        .font(.system(size: 22, weight: .bold).monospacedDigit())
+                        .font(.system(size: 20, weight: .bold).monospacedDigit())
                         .foregroundColor(theme.fg)
                     if !readoutSuffix.isEmpty {
                         Text(readoutSuffix)
-                            .font(.system(size: 12, weight: .regular).monospacedDigit())
+                            .font(.system(size: 11, weight: .regular).monospacedDigit())
                             .foregroundColor(theme.muted)
                             .lineLimit(1)
                     }
                 } else {
                     Text(L10n.t(lang, "无电池", "No Battery"))
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(theme.muted)
                 }
 
@@ -834,11 +834,11 @@ struct BatteryRangeBarView: View {
                 HStack(spacing: 4) {
                     if rangeCtl.statusPillError {
                         Text(L10n.t(lang, "保存失败", "Save Failed"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(theme.red)
                             .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .frame(height: 20)
+                            .padding(.horizontal, 7)
+                            .frame(height: 18)
                             .background(theme.redSoft)
                             .clipShape(Capsule())
                             .transition(.opacity)
@@ -861,18 +861,18 @@ struct BatteryRangeBarView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: rangeCtl.statusPillError)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: showNormalCHIEHint)
             }
-            .frame(height: 26)
+            .frame(height: 22)
 
-            Spacer().frame(height: 5)
+            Spacer().frame(height: 4)
 
             ZStack(alignment: .leading) {
                 HStack(spacing: 1.5) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(theme.batteryTrough)
                         .frame(width: bodyWidth, height: bodyHeight)
-                    RoundedRectangle(cornerRadius: 1.75, style: .continuous)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(theme.batteryNub)
-                        .frame(width: 3.5, height: 9)
+                        .frame(width: 3, height: 7.5)
                 }
 
                 if hasBattery && pct > 0 {
@@ -883,7 +883,7 @@ struct BatteryRangeBarView: View {
                         .animation(modeEase, value: fillColor)
                 }
 
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .stroke(theme.batteryShellStroke, lineWidth: 1)
                     .frame(width: bodyWidth, height: bodyHeight)
 
@@ -1014,7 +1014,7 @@ struct BatteryRangeBarView: View {
                 .frame(width: overW, height: innerHeight)
         }
         .frame(width: totalW, height: innerHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
     }
 
     private func thumbVisual(
@@ -1026,7 +1026,7 @@ struct BatteryRangeBarView: View {
         isDimmed: Bool,
         reduceMotion: Bool
     ) -> some View {
-        let w: CGFloat = isActive ? 6.5 : 5.5
+        let w: CGFloat = isActive ? 6.0 : 5.0
         return ZStack {
             RoundedRectangle(cornerRadius: w / 2.0, style: .continuous)
                 .fill(fill)
@@ -1034,11 +1034,11 @@ struct BatteryRangeBarView: View {
                     RoundedRectangle(cornerRadius: w / 2.0, style: .continuous)
                         .stroke(stroke, lineWidth: 0.75)
                 )
-                .frame(width: w, height: 22)
-                .shadow(color: shadowColor, radius: isActive ? 3.0 : 2.0, x: 0, y: 0.5)
+                .frame(width: w, height: 18.5)
+                .shadow(color: shadowColor, radius: isActive ? 2.5 : 1.8, x: 0, y: 0.5)
             RoundedRectangle(cornerRadius: 0.6, style: .continuous)
                 .fill(notchColor)
-                .frame(width: 1.2, height: 8)
+                .frame(width: 1.1, height: 6.5)
         }
         .opacity(isDimmed ? 0.38 : 1.0)
         .scaleEffect((isActive && !reduceMotion) ? 1.06 : 1.0)
@@ -1109,58 +1109,58 @@ struct BatteryRangeBarView: View {
 
                 let otherX = active == .min ? clampedMaxX : clampedMinX
                 let otherLabel = active == .min ? "\(sMax)%" : "\(sMin)%"
-                if abs(otherX - badgeCenterX) > badgeHalf + 22 {
+                if abs(otherX - badgeCenterX) > badgeHalf + 20 {
                     Text(otherLabel)
-                        .font(.system(size: 12, weight: .regular).monospacedDigit())
+                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                         .foregroundColor(theme.muted.opacity(0.7))
-                        .position(x: otherX, y: 9)
+                        .position(x: otherX, y: 7.5)
                 }
 
                 Text(badgeText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(theme.fg)
                     .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .frame(height: 18)
+                    .padding(.horizontal, 7)
+                    .frame(height: 15)
                     .background(theme.pill)
                     .clipShape(Capsule())
-                    .position(x: badgeCenterX, y: 9)
+                    .position(x: badgeCenterX, y: 7.5)
             } else if !isManaged, rangeCtl.phase == .dragging && rangeCtl.active == .normalMax {
                 let badgeText = sNormMax >= 100
                     ? L10n.t(lang, "充满 100%", "Full 100%")
                     : L10n.t(lang, "充电上限 \(sNormMax)%", "Limit \(sNormMax)%")
-                let badgeHalf: CGFloat = 56
+                let badgeHalf: CGFloat = 52
                 let badgeCenterX = max(badgeHalf, min(barTotalWidth - badgeHalf, xNorm))
 
                 Text(badgeText)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundColor(theme.fg)
                     .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .frame(height: 18)
+                    .padding(.horizontal, 7)
+                    .frame(height: 15)
                     .background(theme.pill)
                     .clipShape(Capsule())
-                    .position(x: badgeCenterX, y: 9)
+                    .position(x: badgeCenterX, y: 7.5)
             } else {
                 Text("\(sMin)%")
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                     .foregroundColor(theme.muted)
-                    .frame(width: 36, alignment: .center)
-                    .position(x: clampedMinX, y: 9)
+                    .frame(width: 34, alignment: .center)
+                    .position(x: clampedMinX, y: 7.5)
                     .opacity(isManaged ? 1.0 : 0.0)
                     .scaleEffect((isManaged || reduceMotion) ? 1.0 : 0.85)
                     .animation(thumbAnim, value: sMin)
                     .animation(modeEase, value: isManaged)
 
                 Text(rightLabelText)
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                     .foregroundColor(rightLabelColor)
-                    .frame(width: 40, alignment: .center)
-                    .position(x: rightLabelX, y: 9)
+                    .frame(width: 38, alignment: .center)
+                    .position(x: rightLabelX, y: 7.5)
                     .animation(rightLabelAnim, value: rightLabelX)
                     .animation(modeEase, value: rightLabelColor)
             }
         }
-        .frame(width: barTotalWidth, height: 18)
+        .frame(width: barTotalWidth, height: 15)
     }
 }

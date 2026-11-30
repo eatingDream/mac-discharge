@@ -200,7 +200,7 @@ struct StatusDotIndicator: View {
             if badge.isOfflineOrPending {
                 Circle()
                     .fill(badge.color)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 5.5, height: 5.5)
             } else {
                 switch badge.displayMode {
                 case .managed:
@@ -211,40 +211,40 @@ struct StatusDotIndicator: View {
                             ZStack {
                                 Circle()
                                     .fill(badge.color.opacity(0.42 - 0.30 * wave))
-                                    .frame(width: 7.0 + 4.0 * wave, height: 7.0 + 4.0 * wave)
+                                    .frame(width: 6.5 + 3.5 * wave, height: 6.5 + 3.5 * wave)
                                 Circle()
                                     .fill(badge.color)
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: 5.5, height: 5.5)
                                     .scaleEffect(1.0 + 0.14 * wave)
                             }
                         }
                     } else {
                         Circle()
                             .fill(badge.color)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 5.5, height: 5.5)
                     }
 
                 case .normalCeiling:
                     Circle()
-                        .stroke(badge.color, lineWidth: 1.2)
-                        .frame(width: 8.5, height: 8.5)
+                        .stroke(badge.color, lineWidth: 1.15)
+                        .frame(width: 7.5, height: 7.5)
                     Circle()
                         .fill(badge.color)
-                        .frame(width: 3.5, height: 3.5)
+                        .frame(width: 3, height: 3)
 
                 case .full:
                     Circle()
                         .fill(badge.color)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 5.5, height: 5.5)
 
                 case .off:
                     Circle()
-                        .stroke(theme.muted, lineWidth: 1.3)
-                        .frame(width: 6.5, height: 6.5)
+                        .stroke(theme.muted, lineWidth: 1.2)
+                        .frame(width: 6, height: 6)
                 }
             }
         }
-        .frame(width: 11, height: 11)
+        .frame(width: 9.5, height: 9.5)
     }
 }
 
@@ -291,7 +291,7 @@ struct SurfaceButton<Label: View>: View {
     init(
         id: String,
         ui: PanelUIState,
-        cornerRadius: CGFloat = 8,
+        cornerRadius: CGFloat = 7,
         normalFill: Color,
         hoverFill: Color,
         pressedFill: Color? = nil,
@@ -352,9 +352,9 @@ struct InfoHintIcon: View {
     var body: some View {
         let active = ui.tooltip?.id == id
         Image(systemName: "info.circle")
-            .font(.system(size: 12, weight: .regular))
+            .font(.system(size: 11, weight: .regular))
             .foregroundColor(active ? theme.accent : theme.muted)
-            .frame(width: 20, height: 20)
+            .frame(width: 18, height: 18)
             .background(
                 GeometryReader { geo in
                     theme.hitGhost
@@ -390,32 +390,32 @@ struct NoticeBannerView: View {
             }
         }()
 
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             switch notice.tone {
             case .info:
                 Circle()
                     .fill(theme.accent)
-                    .frame(width: 5.5, height: 5.5)
+                    .frame(width: 5, height: 5)
             case .warning:
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundColor(theme.amber.opacity(0.92))
             case .error:
                 Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundColor(theme.red)
             }
             Text(notice.text)
-                .font(.system(size: 12, weight: .regular).monospacedDigit())
+                .font(.system(size: 11, weight: .regular).monospacedDigit())
                 .foregroundColor(textColor)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6.5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5.5)
         .background(bg)
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(border, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
     }
 }
 
@@ -452,12 +452,14 @@ private struct FooterHeightKey: PreferenceKey {
 }
 
 struct PowerPanelView: View {
+    static let defaultWidth: CGFloat = 348
+
     @ObservedObject var vm: MonitorViewModel
     @ObservedObject var ui: PanelUIState
     @ObservedObject var rangeCtl: RangeCtl
     @ObservedObject var prefs: AppPreferences
 
-    private let panelWidth: CGFloat = 356
+    private let panelWidth: CGFloat = PowerPanelView.defaultWidth
 
     private var theme: ThemePalette { prefs.palette }
     private var lang: ResolvedLanguage { prefs.lang }
@@ -472,9 +474,9 @@ struct PowerPanelView: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 headerBar
-                    .padding(.horizontal, 12)
-                    .padding(.top, 11)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 9)
+                    .padding(.bottom, 7)
                     .background(heightReader(HeaderHeightKey.self))
 
                 Color.clear
@@ -483,9 +485,9 @@ struct PowerPanelView: View {
                         Group {
                             if ui.showingSettings {
                                 scrollableIfNeeded(needsScroll: settingsNeedsScroll, availHeight: availBodyH) {
-                                    SettingsView(vm: vm, ui: ui, prefs: prefs)
-                                        .padding(.horizontal, 12)
-                                        .padding(.bottom, 12)
+                                    SettingsView(vm: vm, ui: ui, rangeCtl: rangeCtl, prefs: prefs)
+                                        .padding(.horizontal, 10)
+                                        .padding(.bottom, 9)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .background(heightReader(SettingsBodyHeightKey.self))
                                 }
@@ -493,8 +495,8 @@ struct PowerPanelView: View {
                             } else {
                                 scrollableIfNeeded(needsScroll: monitorNeedsScroll, availHeight: availBodyH) {
                                     monitorContent
-                                        .padding(.horizontal, 12)
-                                        .padding(.bottom, 12)
+                                        .padding(.horizontal, 10)
+                                        .padding(.bottom, 9)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .background(heightReader(MonitorBodyHeightKey.self))
                                 }
@@ -519,9 +521,9 @@ struct PowerPanelView: View {
         .frame(width: panelWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(theme.bg)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 11.5, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 11.5, style: .continuous)
                 .stroke(theme.outerBorder, lineWidth: 1)
         )
         .preferredColorScheme(prefs.appearance.colorScheme)
@@ -550,7 +552,7 @@ struct PowerPanelView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 12)
+                .frame(height: 10)
                 .allowsHitTesting(false)
             }
         } else {
@@ -566,33 +568,33 @@ struct PowerPanelView: View {
 
     private var headerBar: some View {
         let reduceMotion = isReduceMotionEnabled
-        return HStack(spacing: 8) {
+        return HStack(spacing: 7) {
             if ui.showingSettings {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundColor(theme.fg2)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 20, height: 20)
                         .background(theme.pill)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
 
                     Text(prefs.t("设置", "Settings"))
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(theme.fg)
                 }
             } else {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Image(systemName: headerSymbol)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
                         .foregroundColor(headerSymbolColor)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 20, height: 20)
                         .background(headerSymbolBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: headerSymbol)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: vm.status?.displayControlMode)
 
                     Text("MacDischarge")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(theme.fg)
                 }
             }
@@ -601,7 +603,7 @@ struct PowerPanelView: View {
 
             statusBadge
         }
-        .frame(height: 24)
+        .frame(height: 22)
     }
 
     private var headerSymbol: String {
@@ -676,15 +678,15 @@ struct PowerPanelView: View {
             }
         }()
 
-        return HStack(spacing: 5) {
+        return HStack(spacing: 4.5) {
             StatusDotIndicator(badge: badge, isVisible: vm.isPanelVisible, theme: theme)
             Text(badge.label)
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundColor(badge.color)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 3)
         .background(badge.softBg)
         .clipShape(Capsule())
         .help(badgeHelp)
@@ -693,17 +695,13 @@ struct PowerPanelView: View {
     }
 
     private var monitorContent: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6.5) {
             if let st = vm.status {
                 kpiAndBatteryCard(st)
-                if st.systemHealthPercent != nil || st.rawHealthPercent != nil || st.cycleCount != nil {
-                    batteryHealthCard(st)
-                }
                 modeControlCard(st)
                 if let pending = ui.pendingConfirm, isPendingConfirmApplicable(pending, status: st) {
                     inlineConfirmCard(pending)
                 }
-                rangeAndClamshellCard(st)
                 livePowerChartCard(st)
 
                 if let notice = vm.inlineNotice {
@@ -713,8 +711,6 @@ struct PowerPanelView: View {
                     NoticeBannerView(notice: NoticeBanner(text: safeErr, tone: .error), theme: theme)
                 } else if let reason = st.autoRestoredReason, let banner = autoRestoreBanner(reason) {
                     NoticeBannerView(notice: banner, theme: theme)
-                } else if let cycleBanner = inModeCycleOrOffBanner(st) {
-                    NoticeBannerView(notice: cycleBanner, theme: theme)
                 }
             } else {
                 offlineCard
@@ -769,7 +765,7 @@ struct PowerPanelView: View {
 
         let protocolLabel = L10n.adapterProtocol(st.adapterProtocol, lang: lang)
         let handshakeSpec = formatHandshakeSpec(st)
-        let cardShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let cardShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
 
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -780,13 +776,13 @@ struct PowerPanelView: View {
                 Rectangle().fill(theme.line2).frame(width: 1)
                 kpiCell(title: prefs.t("整机负载", "System Load"), value: loadText, valueColor: theme.fg, sub: loadSub)
             }
-            .frame(minHeight: 68)
+            .frame(minHeight: 52)
 
             if plugged {
                 Rectangle().fill(theme.line2).frame(height: 1)
                 HStack(spacing: 6) {
                     Text(protocolLabel)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundColor(theme.accent)
                         .lineLimit(1)
 
@@ -794,26 +790,27 @@ struct PowerPanelView: View {
 
                     if !handshakeSpec.isEmpty {
                         Text(handshakeSpec)
-                            .font(.system(size: 12, weight: .regular).monospacedDigit())
+                            .font(.system(size: 11, weight: .regular).monospacedDigit())
                             .foregroundColor(theme.muted)
                             .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4.5)
             }
 
             Rectangle().fill(theme.line2).frame(height: 1)
 
             BatteryRangeBarView(status: st, vm: vm, ui: ui, rangeCtl: rangeCtl, prefs: prefs)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 5)
 
             Rectangle().fill(theme.line2).frame(height: 1)
 
             liveStatusMetaLine(st)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
         }
         .background(theme.card)
         .overlay(cardShape.stroke(theme.line, lineWidth: 1))
@@ -845,15 +842,15 @@ struct PowerPanelView: View {
 
         return HStack(spacing: 0) {
             Text(prefixText)
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: 11, weight: .regular))
                 .foregroundColor(theme.muted)
             if let temp = st.batteryTempC {
                 let tempColor = temp >= 44.0 ? theme.red : (temp >= 40.0 ? theme.amber : theme.muted)
                 Text(" · ")
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.system(size: 11, weight: .regular))
                     .foregroundColor(theme.muted)
                 Text(String(format: "%.1f°C", temp))
-                    .font(.system(size: 12, weight: temp >= 40.0 ? .semibold : .regular).monospacedDigit())
+                    .font(.system(size: 11, weight: temp >= 40.0 ? .semibold : .regular).monospacedDigit())
                     .foregroundColor(tempColor)
             }
             Spacer(minLength: 0)
@@ -869,128 +866,28 @@ struct PowerPanelView: View {
         }())
     }
 
-    private func batteryHealthCard(_ st: PowerStatus) -> some View {
-        let tipText = batteryHealthTooltip(st)
-        let sysPctStr = st.systemHealthPercent.map { "\($0)%" } ?? "—"
-        let rawPctStr = st.rawHealthPercent.map { String(format: "%.1f%%", $0) } ?? "—"
-        let sysMahSub: String? = {
-            guard let nom = st.nominalCapacityMAh, let design = st.designCapacityMAh, nom > 0, design > 0 else {
-                return nil
-            }
-            return "\(nom) / \(design) mAh"
-        }()
-        let rawMahSub: String? = {
-            guard let raw = st.rawMaxCapacityMAh, let design = st.designCapacityMAh, raw > 0, design > 0 else {
-                return nil
-            }
-            return "\(raw) / \(design) mAh"
-        }()
-
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Text(prefs.t("电池健康度", "Battery Health"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(theme.fg)
-
-                InfoHintIcon(
-                    id: "hint-battery-health",
-                    text: tipText,
-                    theme: theme,
-                    ui: ui
-                )
-
-                Spacer(minLength: 4)
-
-                if let cycles = st.cycleCount {
-                    Text(prefs.t("\(cycles) 次循环", "\(cycles) cycles"))
-                        .font(.system(size: 12, weight: .regular).monospacedDigit())
-                        .foregroundColor(theme.muted)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Rectangle().fill(theme.line2).frame(height: 1)
-
-            HStack(spacing: 0) {
-                healthMetricCell(
-                    label: prefs.t("系统健康度", "System Health"),
-                    value: sysPctStr,
-                    sub: sysMahSub,
-                    tooltip: tipText
-                )
-                Rectangle().fill(theme.line2).frame(width: 1)
-                healthMetricCell(
-                    label: prefs.t("真实健康度", "True Health"),
-                    value: rawPctStr,
-                    sub: rawMahSub,
-                    tooltip: tipText
-                )
-            }
-        }
-        .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func healthMetricCell(label: String, value: String, sub: String?, tooltip: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(theme.muted)
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Text(value)
-                    .font(.system(size: 15, weight: .bold).monospacedDigit())
-                    .foregroundColor(theme.fg)
-                    .lineLimit(1)
-            }
-            if let sub = sub {
-                Text(sub)
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
-                    .foregroundColor(theme.faint)
-                    .lineLimit(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .help(tooltip)
-    }
-
-    private func batteryHealthTooltip(_ st: PowerStatus) -> String {
-        let design = st.designCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
-        let nominal = st.nominalCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
-        let raw = st.rawMaxCapacityMAh.map { "\($0) mAh" } ?? "-- mAh"
-        return prefs.t(
-            "系统健康度：标称满充容量 NominalChargeCapacity (\(nominal)) ÷ 设计容量 DesignCapacity (\(design))，与 macOS「系统设置 → 电池」口径一致（经系统平滑修正）。\n真实健康度：传感器实时满充容量 AppleRawMaxCapacity (\(raw)) ÷ 设计容量 (\(design))，随温度与充放校准小幅波动。\n注：数据仅供参考，最终健康度请以 Apple 官方检测为准。",
-            "System Health: NominalChargeCapacity (\(nominal)) ÷ DesignCapacity (\(design)), matching macOS Battery Settings (system-smoothed).\nTrue Health: Live BMS AppleRawMaxCapacity (\(raw)) ÷ DesignCapacity (\(design)); fluctuates slightly with temperature and calibration.\nFor reference only — official Apple diagnostics govern battery service."
-        )
-    }
-
     private func kpiCell(title: String, value: String, valueColor: Color, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 1.5) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundColor(theme.muted)
                 .lineLimit(1)
             Text(value)
-                .font(.system(size: 15, weight: .bold).monospacedDigit())
+                .font(.system(size: 14.5, weight: .bold).monospacedDigit())
                 .foregroundColor(valueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             if !sub.isEmpty {
                 Text(sub)
-                    .font(.system(size: 12, weight: .regular).monospacedDigit())
+                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                     .foregroundColor(theme.faint)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
     }
 
     private func modeControlCard(_ st: PowerStatus) -> some View {
@@ -1021,11 +918,12 @@ struct PowerPanelView: View {
             && !st.pendingRestore
             && hasBatt
             && st.batteryPercent < st.maxBatteryPercent
+        let cardShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(prefs.t("控电模式", "Charging Mode"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(theme.fg)
                     .lineLimit(1)
 
@@ -1035,7 +933,7 @@ struct PowerPanelView: View {
                 SurfaceButton(
                     id: "mode-control-toggle",
                     ui: ui,
-                    cornerRadius: 6,
+                    cornerRadius: 5.5,
                     normalFill: theme.hitGhost,
                     hoverFill: theme.hoverTint,
                     pressedFill: theme.pressedTint,
@@ -1055,45 +953,45 @@ struct PowerPanelView: View {
                         vm.setDisplayMode(.normalCeiling)
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(prefs.t("启用控电", "Active"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundColor(controlEnabled ? theme.fg2 : theme.muted)
                             .lineLimit(1)
 
                         toggleSwitchPill(isOn: controlEnabled)
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2.5)
                 }
                 .accessibilityLabel(prefs.t("启用控电", "Enable Control"))
                 .accessibilityValue(controlEnabled ? prefs.t("已启用", "On") : prefs.t("已停用", "Off"))
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 7)
-            .padding(.vertical, 5)
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.vertical, 4)
 
             Rectangle().fill(theme.line2).frame(height: 1)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 ZStack(alignment: .leading) {
                     if let selectedIndex = selectedIndex {
                         GeometryReader { geo in
                             let gap: CGFloat = 2
                             let count = CGFloat(modes.count)
                             let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                                 .fill(theme.segmentActiveBg)
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                                         .stroke(theme.subtleBorder, lineWidth: 0.75)
                                 )
-                                .shadow(color: theme.isDark ? Color.clear : Color.black.opacity(0.08), radius: 1.5, x: 0, y: 0.5)
-                                .frame(width: segW, height: 28)
+                                .shadow(color: theme.isDark ? Color.clear : Color.black.opacity(0.08), radius: 1.2, x: 0, y: 0.5)
+                                .frame(width: segW, height: 24)
                                 .offset(x: CGFloat(selectedIndex) * (segW + gap))
                                 .animation(slideAnim, value: selectedIndex)
                         }
-                        .frame(height: 28)
+                        .frame(height: 24)
                         .allowsHitTesting(false)
                     }
 
@@ -1117,12 +1015,12 @@ struct PowerPanelView: View {
                         }
                     }
                 }
-                .padding(3)
+                .padding(2.5)
                 .background(theme.segmentTrack)
-                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).stroke(theme.line2, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(theme.line2, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
 
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     dischargeOutlineButton(
                         active: isDischargingActive,
                         disabled: vm.isBusy || !canDischargeNow,
@@ -1151,11 +1049,12 @@ struct PowerPanelView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
         }
         .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(cardShape.stroke(theme.line, lineWidth: 1))
+        .clipShape(cardShape)
     }
 
     private func toggleSwitchPill(isOn: Bool) -> some View {
@@ -1163,12 +1062,12 @@ struct PowerPanelView: View {
         return ZStack(alignment: isOn ? .trailing : .leading) {
             Capsule()
                 .fill(isOn ? theme.green.opacity(theme.isDark ? 0.88 : 0.92) : theme.toggleTrackOff)
-                .frame(width: 30, height: 17)
+                .frame(width: 26, height: 15)
             Circle()
                 .fill(theme.toggleKnob)
-                .frame(width: 13, height: 13)
+                .frame(width: 11, height: 11)
                 .padding(2)
-                .shadow(color: Color.black.opacity(0.24), radius: 1, y: 0.5)
+                .shadow(color: Color.black.opacity(0.22), radius: 0.8, y: 0.5)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isOn)
     }
@@ -1207,7 +1106,7 @@ struct PowerPanelView: View {
         return SurfaceButton(
             id: "quick-discharge-now",
             ui: ui,
-            cornerRadius: 7,
+            cornerRadius: 6.5,
             normalFill: theme.hitGhost,
             hoverFill: isVisuallyDisabled ? theme.hitGhost : theme.hoverTint,
             pressedFill: isVisuallyDisabled ? theme.hitGhost : theme.pressedTint,
@@ -1221,17 +1120,17 @@ struct PowerPanelView: View {
                 }
             }
         ) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "bolt.slash.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
             }
             .foregroundColor(!isVisuallyDisabled ? theme.red : theme.muted)
             .frame(maxWidth: .infinity)
-            .frame(height: 30)
+            .frame(height: 26)
             .padding(.horizontal, 6)
         }
         .help(helpText)
@@ -1276,7 +1175,7 @@ struct PowerPanelView: View {
         return SurfaceButton(
             id: "quick-recharge-now",
             ui: ui,
-            cornerRadius: 7,
+            cornerRadius: 6.5,
             normalFill: normalBg,
             hoverFill: isVisuallyDisabled ? normalBg : hoverBg,
             pressedFill: isVisuallyDisabled ? normalBg : hoverBg,
@@ -1290,17 +1189,17 @@ struct PowerPanelView: View {
                 }
             }
         ) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "bolt.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.84)
             }
             .foregroundColor(fg)
             .frame(maxWidth: .infinity)
-            .frame(height: 30)
+            .frame(height: 26)
             .padding(.horizontal, 6)
         }
         .help(helpText)
@@ -1318,7 +1217,7 @@ struct PowerPanelView: View {
         SurfaceButton(
             id: id,
             ui: ui,
-            cornerRadius: 6.5,
+            cornerRadius: 5.5,
             normalFill: theme.hitGhost,
             hoverFill: active ? theme.hitGhost : theme.hoverTint,
             pressedFill: active ? theme.hitGhost : theme.pressedTint,
@@ -1328,254 +1227,16 @@ struct PowerPanelView: View {
             action: action
         ) {
             Text(title)
-                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.88)
                 .foregroundColor(active ? fg : theme.muted)
                 .animation(slideAnim, value: active)
                 .padding(.horizontal, 2)
                 .frame(maxWidth: .infinity)
-                .frame(height: 28)
+                .frame(height: 24)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private func rangeAndClamshellCard(_ st: PowerStatus) -> some View {
-        let minPct = max(AppConstants.minAllowedBatteryPercent, min(80, st.minBatteryPercent))
-        let maxPct = max(30, min(100, st.maxBatteryPercent))
-        let normalMax = max(50, min(100, st.normalMaxBatteryPercent))
-        let maxAllowedMin = min(80, maxPct - 20)
-        let minAllowedMax = max(30, minPct + 20)
-        let keepAwake = st.clamshellKeepAwake
-        let expInst = st.apiVersion >= 2 ? st.instanceId : nil
-        let expRev = st.apiVersion >= 2 ? st.stateRev : nil
-
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(prefs.t("充放电区间与唤醒", "Range & Clamshell"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(theme.fg)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-            Rectangle().fill(theme.line2).frame(height: 1)
-
-            HStack(spacing: 0) {
-                boundStepperCell(
-                    id: "step-min",
-                    label: prefs.t("保护下限", "Min Floor"),
-                    value: minPct,
-                    low: AppConstants.minAllowedBatteryPercent,
-                    high: maxAllowedMin
-                ) { nextMin in
-                    rangeCtl.cancelDrag()
-                    vm.setRangeConfig(
-                        minPercent: nextMin,
-                        maxPercent: maxPct,
-                        expectedInstanceId: expInst,
-                        expectedStateRev: expRev
-                    )
-                }
-
-                Rectangle().fill(theme.line2).frame(width: 1)
-
-                boundStepperCell(
-                    id: "step-max",
-                    label: prefs.t("目标上限", "Max Target"),
-                    value: maxPct,
-                    low: minAllowedMax,
-                    high: 100
-                ) { nextMax in
-                    rangeCtl.cancelDrag()
-                    vm.setRangeConfig(
-                        minPercent: minPct,
-                        maxPercent: nextMax,
-                        expectedInstanceId: expInst,
-                        expectedStateRev: expRev
-                    )
-                }
-
-                Rectangle().fill(theme.line2).frame(width: 1)
-
-                boundStepperCell(
-                    id: "step-normal-max",
-                    label: prefs.t("充电上限", "Charge Limit"),
-                    value: normalMax,
-                    low: 50,
-                    high: 100
-                ) { nextCap in
-                    rangeCtl.cancelDrag()
-                    vm.setNormalMaxConfig(
-                        nextCap,
-                        expectedInstanceId: expInst,
-                        expectedStateRev: expRev
-                    )
-                }
-            }
-
-            Rectangle().fill(theme.line2).frame(height: 1)
-
-            HStack(spacing: 4) {
-                let ipcLang = IPCLanguage.from(prefs.t("zh", "en"))
-                let sleepState = vm.status?.clamshellSleepDisplayState ?? (keepAwake ? .standbyManaged : .offUnmanaged)
-                let sleepBadgeText = vm.status?.localizedClamshellBadge(lang: ipcLang)
-                    ?? (keepAwake
-                        ? prefs.t("待命 · 放电托管", "Standby · Managed")
-                        : prefs.t("未开启 · 未托管", "Off · Unmanaged"))
-                let sleepDetailText = vm.status?.localizedClamshellDetail(lang: ipcLang)
-                    ?? prefs.t("未开启 · 未托管（合盖正常休眠）", "Off · Unmanaged (normal lid sleep)")
-                let sleepBadgeFg: Color = {
-                    switch sleepState {
-                    case .activeManaged: return theme.green
-                    case .activeExternalManagedOn, .activeExternalUnmanaged: return theme.accent
-                    case .standbyManaged: return theme.amber
-                    case .offUnmanaged: return theme.muted
-                    }
-                }()
-                let sleepBadgeBg: Color = {
-                    switch sleepState {
-                    case .activeManaged: return theme.greenSoft
-                    case .activeExternalManagedOn, .activeExternalUnmanaged: return theme.accentSoft
-                    case .standbyManaged: return theme.amberSoft
-                    case .offUnmanaged: return theme.pill
-                    }
-                }()
-                let clamshellHintText = prefs.t(
-                    "\(sleepDetailText)。右侧开关控制是否由 MacDischarge 在阻断供电放电期间自动托管防休眠（不覆盖外部已开启的系统设置）。",
-                    "\(sleepDetailText). Toggle controls whether MacDischarge auto-manages sleep prevention while AC is blocked (never clobbers external settings)."
-                )
-
-                SurfaceButton(
-                    id: "card-clamshell-toggle",
-                    ui: ui,
-                    cornerRadius: 0,
-                    normalFill: theme.hitGhost,
-                    hoverFill: theme.rowHoverTint,
-                    pressedFill: theme.rowPressedTint,
-                    pressScale: 1.0,
-                    disabled: vm.isBusy,
-                    action: {
-                        vm.setClamshell(!keepAwake)
-                    }
-                ) {
-                    HStack(spacing: 6) {
-                        Text(prefs.t("合盖保持唤醒", "Keep Awake Closed"))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(theme.fg)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-
-                        Text(sleepBadgeText)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundColor(sleepBadgeFg)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(sleepBadgeBg))
-
-                        toggleSwitchPill(isOn: keepAwake)
-                    }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 6)
-                    .frame(height: 36)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityLabel(prefs.t("合盖保持唤醒", "Keep Awake Closed"))
-                .accessibilityValue("\(sleepBadgeText) · \(keepAwake ? prefs.t("托管开启", "Managed On") : prefs.t("托管关闭", "Managed Off"))")
-
-                InfoHintIcon(
-                    id: "hint-card-clamshell",
-                    text: clamshellHintText,
-                    theme: theme,
-                    ui: ui
-                )
-                .padding(.trailing, 8)
-            }
-
-            Rectangle().fill(theme.line2).frame(height: 1)
-
-            Text(prefs.t(
-                "上下限间隔需 ≥ 20%（下限 10–80%，上限 30–100%）",
-                "Requires Max − Min ≥ 20% (10–80% floor, 30–100% ceiling)."
-            ))
-            .font(.system(size: 12, weight: .regular))
-            .foregroundColor(theme.faint)
-            .lineLimit(1)
-            .minimumScaleFactor(0.86)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-        }
-        .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func boundStepperCell(
-        id: String,
-        label: String,
-        value: Int,
-        low: Int,
-        high: Int,
-        onStep: @escaping (Int) -> Void
-    ) -> some View {
-        let canDec = !vm.isBusy && value > low
-        let canInc = !vm.isBusy && value < high
-
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(theme.muted)
-                .lineLimit(1)
-
-            HStack(spacing: 3) {
-                SurfaceButton(
-                    id: "\(id)-dec",
-                    ui: ui,
-                    cornerRadius: 5,
-                    normalFill: theme.pill,
-                    hoverFill: theme.pillHover,
-                    border: theme.subtleBorder,
-                    hoverBorder: theme.subtleHoverBorder,
-                    disabled: !canDec,
-                    action: { onStep(max(low, value - 5)) }
-                ) {
-                    Text("−")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(theme.fg2)
-                        .frame(width: 22, height: 22)
-                }
-
-                Spacer(minLength: 1)
-
-                Text("\(value)%")
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundColor(theme.fg)
-                    .lineLimit(1)
-
-                Spacer(minLength: 1)
-
-                SurfaceButton(
-                    id: "\(id)-inc",
-                    ui: ui,
-                    cornerRadius: 5,
-                    normalFill: theme.pill,
-                    hoverFill: theme.pillHover,
-                    border: theme.subtleBorder,
-                    hoverBorder: theme.subtleHoverBorder,
-                    disabled: !canInc,
-                    action: { onStep(min(high, value + 5)) }
-                ) {
-                    Text("+")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(theme.fg2)
-                        .frame(width: 22, height: 22)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
     }
 
     private func isPendingConfirmApplicable(_ action: HighImpactAction, status st: PowerStatus) -> Bool {
@@ -1608,25 +1269,26 @@ struct PowerPanelView: View {
         let confirmLabel = isDischarge
             ? prefs.t("立即放电", "Discharge Now")
             : prefs.t("停用控电", "Turn Off")
+        let cardShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 6.5) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: iconName)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(accentColor)
                     .padding(.top, 1)
                 Text(promptText)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundColor(theme.fg)
-                    .lineSpacing(2)
+                    .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 SurfaceButton(
                     id: "confirm-dont-remind",
                     ui: ui,
-                    cornerRadius: 6,
+                    cornerRadius: 5.5,
                     normalFill: theme.hitGhost,
                     hoverFill: theme.hoverTint,
                     border: Color.clear,
@@ -1634,17 +1296,17 @@ struct PowerPanelView: View {
                         ui.dontAskAgainChecked.toggle()
                     }
                 ) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: ui.dontAskAgainChecked ? "checkmark.square.fill" : "square")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundColor(ui.dontAskAgainChecked ? theme.accent : theme.muted)
                         Text(prefs.t("不再提醒", "Don't ask again"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundColor(theme.fg2)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 4)
-                    .frame(height: 24)
+                    .frame(height: 22)
                 }
 
                 Spacer(minLength: 4)
@@ -1652,7 +1314,7 @@ struct PowerPanelView: View {
                 SurfaceButton(
                     id: "confirm-cancel",
                     ui: ui,
-                    cornerRadius: 6,
+                    cornerRadius: 5.5,
                     normalFill: theme.pill,
                     hoverFill: theme.pillHover,
                     border: theme.subtleBorder,
@@ -1662,17 +1324,17 @@ struct PowerPanelView: View {
                     }
                 ) {
                     Text(prefs.t("取消", "Cancel"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundColor(theme.fg2)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
+                        .padding(.horizontal, 7.5)
+                        .frame(height: 22)
                 }
 
                 SurfaceButton(
                     id: "confirm-proceed",
                     ui: ui,
-                    cornerRadius: 6,
+                    cornerRadius: 5.5,
                     normalFill: accentSoft,
                     hoverFill: accentSoft.opacity(0.85),
                     border: accentColor.opacity(0.38),
@@ -1692,21 +1354,20 @@ struct PowerPanelView: View {
                     }
                 ) {
                     Text(confirmLabel)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(accentColor)
                         .lineLimit(1)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
                 }
             }
         }
-        .padding(10)
+        .padding(8.5)
         .background(theme.card)
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(accentColor.opacity(theme.isDark ? 0.42 : 0.36), lineWidth: 1)
+            cardShape.stroke(accentColor.opacity(theme.isDark ? 0.42 : 0.36), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(cardShape)
     }
 
     private func livePowerChartCard(_ st: PowerStatus) -> some View {
@@ -1714,6 +1375,7 @@ struct PowerPanelView: View {
         let peak = max(15.0, (samples.map { abs($0.batteryWatts) }.max() ?? 15.0) * 1.15)
         let peakLabel = String(format: "%.0fW", peak)
         let midLabel = String(format: "%.0fW", peak / 2.0)
+        let cardShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
 
         let hoverSummary: String? = {
             guard let idx = ui.hoveredBarIndex, idx >= 0, idx < samples.count else { return nil }
@@ -1727,25 +1389,25 @@ struct PowerPanelView: View {
                 : prefs.t("\(ago)秒前 \(wStr)", "\(ago)s ago \(wStr)")
         }()
 
-        return VStack(alignment: .leading, spacing: 7) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(prefs.t("功率趋势", "Power Trend"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(theme.fg)
                 Spacer()
                 if let hText = hoverSummary {
                     Text(hText)
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundColor(theme.fg)
                 } else {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         legendDot(color: theme.red, text: prefs.t("放电", "Drain"))
                         legendDot(color: theme.green, text: prefs.t("充电", "Charge"))
                     }
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 5) {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(peakLabel)
                     Spacer(minLength: 0)
@@ -1753,9 +1415,9 @@ struct PowerPanelView: View {
                     Spacer(minLength: 0)
                     Text("0W")
                 }
-                .font(.system(size: 12).monospacedDigit())
+                .font(.system(size: 10).monospacedDigit())
                 .foregroundColor(theme.faint)
-                .frame(width: 36, height: 54)
+                .frame(width: 30, height: 42)
 
                 ZStack(alignment: .bottomLeading) {
                     VStack {
@@ -1765,9 +1427,9 @@ struct PowerPanelView: View {
                         Spacer()
                         dashedLine
                     }
-                    .frame(height: 52)
+                    .frame(height: 40)
 
-                    HStack(alignment: .bottom, spacing: 2.5) {
+                    HStack(alignment: .bottom, spacing: 2.2) {
                         let padCount = max(0, 36 - samples.count)
                         ForEach(0..<padCount, id: \.self) { _ in
                             Color.clear
@@ -1780,13 +1442,13 @@ struct PowerPanelView: View {
                                 : (s.batteryWatts >= 0.05 ? theme.green : theme.faint)
                             VStack(spacing: 0) {
                                 Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
                                     .fill(barColor.opacity(isHov ? 1.0 : (theme.isDark ? 0.80 : 0.86)))
-                                    .frame(height: max(3.0, CGFloat(ratio) * 50.0))
+                                    .frame(height: max(2.5, CGFloat(ratio) * 38.0))
                             }
-                            .frame(maxWidth: .infinity, maxHeight: 52)
+                            .frame(maxWidth: .infinity, maxHeight: 40)
                             .background(isHov ? theme.chartHoverBg : theme.hitGhost)
-                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 1.8, style: .continuous))
                             .contentShape(Rectangle())
                             .onHover { hovering in
                                 if hovering {
@@ -1797,14 +1459,15 @@ struct PowerPanelView: View {
                             }
                         }
                     }
-                    .frame(height: 52, alignment: .bottom)
+                    .frame(height: 40, alignment: .bottom)
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7.5)
         .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(cardShape.stroke(theme.line, lineWidth: 1))
+        .clipShape(cardShape)
     }
 
     private var dashedLine: some View {
@@ -1820,45 +1483,45 @@ struct PowerPanelView: View {
     }
 
     private func legendDot(color: Color, text: String) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).font(.system(size: 12)).foregroundColor(theme.faint)
+        HStack(spacing: 3.5) {
+            Circle().fill(color).frame(width: 5, height: 5)
+            Text(text).font(.system(size: 10.5)).foregroundColor(theme.faint)
         }
     }
 
     private var offlineCard: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 7) {
             Text(prefs.t("后台服务未运行", "Daemon Not Running"))
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(theme.amber)
             Text(prefs.t("请运行 sudo ./scripts/install.sh 启动后台服务", "Run sudo ./scripts/install.sh to start the daemon"))
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .foregroundColor(theme.muted)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(14)
+        .padding(12)
         .background(theme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(theme.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     private func floatingTooltipOverlay(_ tip: TooltipState) -> some View {
-        let boxWidth: CGFloat = 256
-        let placeBelow = tip.anchor.minY < 96
-        let clampedCenterX = max(boxWidth / 2 + 10, min(panelWidth - boxWidth / 2 - 10, tip.anchor.midX))
+        let boxWidth: CGFloat = 252
+        let placeBelow = tip.anchor.minY < 165
+        let clampedCenterX = max(boxWidth / 2 + 8, min(panelWidth - boxWidth / 2 - 8, tip.anchor.midX))
         let leftX = clampedCenterX - boxWidth / 2
 
         return Group {
             if placeBelow {
                 tooltipCard(tip.text, width: boxWidth)
-                    .offset(x: leftX, y: tip.anchor.maxY + 6)
+                    .offset(x: leftX, y: tip.anchor.maxY + 5)
             } else {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     tooltipCard(tip.text, width: boxWidth)
                 }
-                .frame(height: max(36, tip.anchor.minY - 6), alignment: .bottom)
+                .frame(height: max(36, tip.anchor.minY - 5), alignment: .bottom)
                 .offset(x: leftX, y: 0)
             }
         }
@@ -1867,17 +1530,17 @@ struct PowerPanelView: View {
 
     private func tooltipCard(_ text: String, width: CGFloat) -> some View {
         Text(text)
-            .font(.system(size: 12, weight: .regular))
+            .font(.system(size: 11, weight: .regular))
             .foregroundColor(theme.fg)
-            .lineSpacing(2)
+            .lineSpacing(1.8)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 5.5)
             .frame(width: width, alignment: .leading)
             .background(theme.tooltipBg)
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(theme.tooltipBorder, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .shadow(color: theme.tooltipShadow, radius: 8, y: 3)
+            .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).stroke(theme.tooltipBorder, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .shadow(color: theme.tooltipShadow, radius: 7, y: 2.5)
     }
 
     private var footerBar: some View {
@@ -1894,12 +1557,12 @@ struct PowerPanelView: View {
         let reduceMotion = isReduceMotionEnabled
         return VStack(spacing: 0) {
             Rectangle().fill(theme.line2).frame(height: 1)
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 ZStack(alignment: .leading) {
                     SurfaceButton(
                         id: "footer-settings",
                         ui: ui,
-                        cornerRadius: 6,
+                        cornerRadius: 5.5,
                         normalFill: theme.hitGhost,
                         hoverFill: theme.pill,
                         border: Color.clear,
@@ -1907,9 +1570,9 @@ struct PowerPanelView: View {
                         action: { ui.toggleSettings(true) }
                     ) {
                         Image(systemName: "gearshape")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundColor(theme.muted)
-                            .frame(width: 28, height: 26)
+                            .frame(width: 26, height: 24)
                     }
                     .help(prefs.t("设置", "Settings"))
                     .opacity(ui.showingSettings ? 0.0 : 1.0)
@@ -1919,23 +1582,23 @@ struct PowerPanelView: View {
                     SurfaceButton(
                         id: "footer-back",
                         ui: ui,
-                        cornerRadius: 6,
+                        cornerRadius: 5.5,
                         normalFill: theme.pill,
                         hoverFill: theme.pillHover,
                         border: theme.subtleBorder,
                         hoverBorder: theme.subtleHoverBorder,
                         action: { ui.toggleSettings(false) }
                     ) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3.5) {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(theme.muted)
                             Text(prefs.t("返回", "Back"))
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundColor(theme.fg)
                         }
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
+                        .padding(.horizontal, 7.5)
+                        .frame(height: 24)
                     }
                     .help(prefs.t("返回监控面板", "Back to Monitor"))
                     .opacity(ui.showingSettings ? 1.0 : 0.0)
@@ -1950,38 +1613,38 @@ struct PowerPanelView: View {
                     SurfaceButton(
                         id: "footer-restore-quit",
                         ui: ui,
-                        cornerRadius: 6,
+                        cornerRadius: 5.5,
                         normalFill: theme.hitGhost,
                         hoverFill: theme.pill,
                         disabled: vm.isBusy,
                         action: { vm.restoreAndQuit() }
                     ) {
                         Text(prefs.t("恢复并退出", "Restore & Quit"))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundColor(theme.fg2)
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
                     }
                 }
 
                 SurfaceButton(
                     id: "footer-quit",
                     ui: ui,
-                    cornerRadius: 6,
+                    cornerRadius: 5.5,
                     normalFill: theme.hitGhost,
                     hoverFill: theme.pill,
                     action: { vm.quitOnly() }
                 ) {
                     Text(prefs.t("退出", "Quit"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(theme.fg2)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
+                        .padding(.horizontal, 8.5)
+                        .frame(height: 24)
                 }
                 .help(prefs.t("仅退出菜单栏，后台保护继续运行", "Quit menu bar app only; background daemon keeps running"))
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             .background(theme.card2)
         }
     }
@@ -2019,63 +1682,6 @@ struct PowerPanelView: View {
                 tone: .warning
             )
         default:
-            return nil
-        }
-    }
-
-    private func inModeCycleOrOffBanner(_ st: PowerStatus) -> NoticeBanner? {
-        if st.displayControlMode == .off {
-            return NoticeBanner(
-                text: prefs.t("控电已停用 · 系统默认充电", "Control off · System default charging"),
-                tone: .info
-            )
-        }
-        guard st.controlMode == .managed else { return nil }
-        switch st.cyclePhase {
-        case .recharging:
-            if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
-                let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
-                let text: String
-                if st.isPhysicallyPluggedInHint && st.isEffectivelyCharging {
-                    text = prefs.t(
-                        "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
-                        "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
-                    )
-                } else if st.isPhysicallyPluggedInHint {
-                    text = prefs.t(
-                        "区间循环中 · 触达 \(floorPct)% 下限，待回充至 \(st.maxBatteryPercent)%",
-                        "Cycling · Hit \(floorPct)% floor, waiting to recharge to \(st.maxBatteryPercent)%"
-                    )
-                } else {
-                    text = prefs.t(
-                        "区间循环中 · 触达 \(floorPct)% 下限（未插电，插电后将回充至 \(st.maxBatteryPercent)%）",
-                        "Cycling · Hit \(floorPct)% floor (unplugged, will recharge to \(st.maxBatteryPercent)% on AC)"
-                    )
-                }
-                return NoticeBanner(text: text, tone: .info)
-            }
-            if st.autoRestoredReason == "cold_boot_low_margin" {
-                return NoticeBanner(
-                    text: prefs.t(
-                        "区间循环中 · 重启后接近下限，正在回充至 \(st.maxBatteryPercent)%",
-                        "Cycling · Near floor after reboot, recharging to \(st.maxBatteryPercent)%"
-                    ),
-                    tone: .info
-                )
-            }
-            return nil
-        case .discharging:
-            if st.cycleTransition == "hit_ceiling" {
-                return NoticeBanner(
-                    text: prefs.t(
-                        "区间循环中 · 达到 \(st.maxBatteryPercent)% 上限，正在放电至 \(st.minBatteryPercent)%",
-                        "Cycling · Reached \(st.maxBatteryPercent)% ceiling, discharging to \(st.minBatteryPercent)%"
-                    ),
-                    tone: .info
-                )
-            }
-            return nil
-        case .holding, .idle:
             return nil
         }
     }
