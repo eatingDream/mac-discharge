@@ -41,7 +41,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 | **Battery Health & Live Telemetry** | Displays **System Health** (`NominalChargeCapacity`), **True Health** (`AppleRawMaxCapacity`), cycle count, remaining time, live SMC/SleepGuard status, battery temperature (`°C`), and a 36-sample wattage trend chart. |
 | **Hardware Thermal Cutoff** | Monitors `AppleSmartBatteryPack` temperature (`0.01 °C`) and `ProcessInfo.thermalState`; restores AC immediately at `>= 45 °C`, `.critical`, or clamshell `.serious`, unlocking only at `<= 41 °C`. |
 | **`<0.03%` Event-Driven Idle Overhead** | Driven by `IOPSNotification`, `IORegisterForSystemPower`, and coalesced timers (`30s` idle / `5s` active / `2s` near floor) with cached SMC `KEYINFO` and USB-PD lookups. |
-| **`Clam Guard` Coexistence** | Non-clobbering `SleepGuard` tracks external `SleepDisabled` ownership—never overriding `Clam Guard` on release or forcing sleep settings back on mid-session external clear. |
+| **`Clam Guard` Coexistence** | Non-clobbering `SleepGuard` tracks external `SleepDisabled` ownership and surfaces live active, standby, and external state in the CLI and menu bar—never overriding `Clam Guard` on release or forcing sleep settings back on mid-session external clear. |
 
 ## Compatibility
 

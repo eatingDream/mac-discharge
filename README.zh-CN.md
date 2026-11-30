@@ -41,7 +41,7 @@
 | **电池健康度与实时状态** | 展示**系统健康度**（`NominalChargeCapacity`）、**真实健康度**（`AppleRawMaxCapacity`）、循环次数、剩余时间、SMC/防休眠状态、电池温度（`°C`）与 36 点功率趋势图。 |
 | **硬件温控熔断保护** | 持续读取 `AppleSmartBatteryPack` 电池温度（`0.01 °C`）与 `ProcessInfo.thermalState`；达到 `>= 45 °C`、`.critical` 或合盖 `.serious` 时立即恢复外电，回落至 `<= 41 °C` 方可重开。 |
 | **`<0.03%` 事件驱动低功耗** | 基于 `IOPSNotification`、`IORegisterForSystemPower` 与聚合定时器（闲置 `30s` / 活跃 `5s` / 近下限 `2s`），配合 SMC `KEYINFO` 与 USB-PD 缓存消除轮询开销。 |
-| **与 `Clam Guard` 无冲突共存** | 非抢占式 `SleepGuard` 严格记录外部 `SleepDisabled` 归属权——绝不在退出时误清 `Clam Guard` 锁，也不在外部恢复休眠后强行写回。 |
+| **与 `Clam Guard` 无冲突共存** | 非抢占式 `SleepGuard` 严格记录外部 `SleepDisabled` 归属权，并在菜单栏面板与 CLI 实时显示本机托管、待命与外部开启状态——绝不在退出时误清 `Clam Guard` 锁，也不在外部恢复休眠后强行写回。 |
 
 ## 系统与硬件兼容性
 
