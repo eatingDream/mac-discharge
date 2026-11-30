@@ -244,7 +244,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
             modeText = t(lang, "已停用 · 控电已停用 · 系统默认充电", "Off · Control off · System default charging")
         case .full:
             if pluggedIn {
-                modeText = st.isCharging
+                modeText = st.isEffectivelyCharging
                     ? t(lang, "充满 100% · 充电中", "Full 100% · Charging")
                     : t(lang, "充满 100% · 外电直通", "Full 100% · On AC")
             } else {
@@ -260,7 +260,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
                     modeText = t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%", "Charge Limit · \(st.normalMaxBatteryPercent)%")
                 }
             } else if pluggedIn {
-                modeText = st.isCharging
+                modeText = st.isEffectivelyCharging
                     ? t(lang, "充电上限 · 正在充至 \(st.normalMaxBatteryPercent)%", "Charge Limit · Charging to \(st.normalMaxBatteryPercent)%")
                     : t(lang, "充电上限 · 目标 \(st.normalMaxBatteryPercent)%", "Charge Limit · Target \(st.normalMaxBatteryPercent)%")
             } else {
@@ -285,7 +285,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
             case .recharging:
                 if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
                     let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
-                    if pluggedIn && st.isCharging {
+                    if pluggedIn && st.isEffectivelyCharging {
                         modeText = t(
                             lang,
                             "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
@@ -305,7 +305,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
                         )
                     }
                 } else if pluggedIn {
-                    modeText = st.isCharging
+                    modeText = st.isEffectivelyCharging
                         ? t(lang, "区间循环 · 正在回充至 \(st.maxBatteryPercent)%", "Range Cycle · Recharging to \(st.maxBatteryPercent)%")
                         : t(lang, "区间循环 · 已插电，待回充至 \(st.maxBatteryPercent)%", "Range Cycle · Plugged in (waiting to \(st.maxBatteryPercent)%)")
                 } else {
@@ -391,7 +391,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
     if st.controlMode == .managed {
         switch st.cyclePhase {
         case .recharging:
-            targetSuffix = pluggedIn && st.isCharging
+            targetSuffix = pluggedIn && st.isEffectivelyCharging
                 ? t(lang, " · 回充至 \(st.maxBatteryPercent)%", " · recharging -> \(st.maxBatteryPercent)%")
                 : t(lang, " · 待充至 \(st.maxBatteryPercent)%", " · waiting to \(st.maxBatteryPercent)%")
         case .holding:
@@ -476,7 +476,7 @@ private func printStatusHuman(_ st: PowerStatus, lang: IPCLanguage) {
         switch reason {
         case "low_battery_floor":
             if st.controlMode == .managed {
-                if pluggedIn && st.isCharging {
+                if pluggedIn && st.isEffectivelyCharging {
                     print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, recharging to \(st.maxBatteryPercent)%"))")
                 } else if pluggedIn {
                     print("\(t(lang, "循环阶段", "Cycle Phase")): \(t(lang, "区间循环中 · 触达 \(pct) 下限，待回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct) floor, waiting to recharge to \(st.maxBatteryPercent)%"))")

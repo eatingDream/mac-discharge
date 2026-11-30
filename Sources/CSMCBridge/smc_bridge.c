@@ -1228,11 +1228,6 @@ int smc_read_telemetry(smc_handle_t handle, smc_telemetry_t *out) {
                 }
             }
 
-            int64_t t_empty = -1;
-            if (cf_dict_get_int64(props, CFSTR("AvgTimeToEmpty"), &t_empty) && t_empty >= 0 && t_empty < 65535) {
-                out->time_remaining_minutes = (int32_t)t_empty;
-            }
-
             int64_t ipd_power_mw = 0, ipd_volt_mv = 0, ipd_curr_ma = 0;
             CFTypeRef dist_ref = CFDictionaryGetValue(props, CFSTR("PowerDistribution"));
             if (dist_ref && CFGetTypeID(dist_ref) == CFDictionaryGetTypeID()) {
@@ -1315,6 +1310,36 @@ int smc_read_telemetry(smc_handle_t handle, smc_telemetry_t *out) {
                 out->ac_present_flag ||
                 (out->ac_port > 0) ||
                 (ipd_power_mw > 0);
+
+            // Reconcile is_charging immediately with live SMC power & control state because
+            // IORegistry AppleSmartBattery.IsCharging lags 10-20s across AC block/restore edges.
+            if (out->adapter_blocked || out->charge_inhibited || !out->physically_plugged_in ||
+                (has_batt_power && out->battery_watts < -0.5)) {
+                out->is_charging = false;
+            } else if (out->physically_plugged_in && !out->adapter_blocked && !out->charge_inhibited &&
+                       has_batt_power && out->battery_watts > 0.5) {
+                out->is_charging = true;
+            }
+
+            // Gate time_remaining_minutes by reconciled charging direction so stale AvgTimeToEmpty
+            // is never surfaced while charging (or AvgTimeToFull while discharging).
+            if (out->is_charging) {
+                int64_t t_full = -1;
+                if (cf_dict_get_int64(props, CFSTR("AvgTimeToFull"), &t_full) && t_full >= 0 && t_full < 65535) {
+                    out->time_remaining_minutes = (int32_t)t_full;
+                } else {
+                    out->time_remaining_minutes = -1;
+                }
+            } else if (has_batt_power && out->battery_watts < -0.2) {
+                int64_t t_empty = -1;
+                if (cf_dict_get_int64(props, CFSTR("AvgTimeToEmpty"), &t_empty) && t_empty >= 0 && t_empty < 65535) {
+                    out->time_remaining_minutes = (int32_t)t_empty;
+                } else {
+                    out->time_remaining_minutes = -1;
+                }
+            } else {
+                out->time_remaining_minutes = -1;
+            }
 
             if (out->physically_plugged_in) {
                 uint32_t fc = (uint32_t)family_code_raw;

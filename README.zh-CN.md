@@ -37,11 +37,11 @@
 | :--- | :--- |
 | **前后台严格解耦** | 仅 `/usr/local/libexec/mac-discharge-daemon` 拥有 `AppleSMC` 与 `SleepGuard` 权限；`MacDischarge.app` 与 `mac-discharge` 零 `IOKit.framework` 与 `smc_open` 链接。 |
 | **`LOCAL_PEERTOKEN` + `CDHash` 鉴权** | 变更类 Unix Socket 指令基于内核 `audit_token_t` 校验 SHA-256 `CDHash`（核对 root 属主的 `allowed_clients.json`），防止未授权本地进程越权控制。 |
-| **四模式控制与交互电池条** | 支持**「区间循环」**（下限 `10–80%`、上限 `30–100%`，间距 `>= 20%`，配**「立即放电 / 立即回充」**快捷按钮）、**「充电上限」**（`50–100%`，默认 `95%`）、**「充满 100%」**与**「已停用」**，以及步进微调与**「合盖保持唤醒」**开关。 |
+| **三模式控电与交互电池条** | 配备**「启用控电」**独立总开关与**「区间循环」**（下限 `10–80%`、上限 `30–100%`，间距 `>= 20%`，配**「立即放电 / 立即回充」**快捷按钮）、**「充电上限」**（`50–100%`，默认 `95%`）、**「充满 100%」**三模式切换，以及步进微调与**「合盖保持唤醒」**开关。 |
 | **电池健康度与实时状态** | 展示**系统健康度**（`NominalChargeCapacity`）、**真实健康度**（`AppleRawMaxCapacity`）、循环次数、剩余时间、SMC/防休眠状态、电池温度（`°C`）与 36 点功率趋势图。 |
 | **硬件温控熔断保护** | 持续读取 `AppleSmartBatteryPack` 电池温度（`0.01 °C`）与 `ProcessInfo.thermalState`；达到 `>= 45 °C`、`.critical` 或合盖 `.serious` 时立即恢复外电，回落至 `<= 41 °C` 方可重开。 |
 | **`<0.03%` 事件驱动低功耗** | 基于 `IOPSNotification`、`IORegisterForSystemPower` 与聚合定时器（闲置 `30s` / 活跃 `5s` / 近下限 `2s`），配合 SMC `KEYINFO` 与 USB-PD 缓存消除轮询开销。 |
-| **与 `Clam Guard` 无冲突共存** | 非抢占式 `SleepGuard` 严格记录外部 `SleepDisabled` 归属权——绝不在退出时误清 `Clam Guard` 锁，也不在外部恢复休眠后强行写回。 |
+| **与 `Clam Guard` 无冲突共存** | 非抢占式 `SleepGuard` 严格记录外部 `SleepDisabled` 归属权，并在菜单栏面板与 CLI 实时显示本机托管、待命与外部开启状态——绝不在退出时误清 `Clam Guard` 锁，也不在外部恢复休眠后强行写回。 |
 
 ## 系统与硬件兼容性
 
