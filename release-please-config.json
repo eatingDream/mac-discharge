@@ -4,6 +4,16 @@
   "include-component-in-tag": false,
   "include-v-in-tag": true,
   "include-v-in-release-name": true,
+  "extra-files": [
+    {
+      "type": "generic",
+      "path": "Sources/IPCProtocol/Models.swift"
+    },
+    {
+      "type": "generic",
+      "path": "Sources/MenuBarApp/Info.plist"
+    }
+  ],
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Bug Fixes" },

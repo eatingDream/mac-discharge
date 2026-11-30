@@ -575,7 +575,8 @@ private enum WatchdogTestCases {
         check(psV2.normalMaxBatteryPercent == 95 && !psV2.autoUpgradeEnabled && psV2.batteryTempC == 31.25, "v2 PowerStatus decodes batteryTempC and defaults autoUpgradeEnabled=false")
 
         // BuildVersion constants
-        check(BuildVersion.version == "2.1.1" && BuildVersion.apiVersion == 2, "BuildVersion constants exposed in IPCProtocol")
+        let parsedBuildVer = ReleaseVersion.parseFlexible(BuildVersion.version)
+        check(parsedBuildVer != nil && parsedBuildVer! >= ReleaseVersion(major: 2, minor: 2, patch: 0) && BuildVersion.apiVersion == 2, "BuildVersion constants exposed as valid SemVer >= 2.2.0 in IPCProtocol")
         check(!decoded.controlOff && decoded.cycleTransition == nil, "legacy PowerStatus defaults controlOff=false and cycleTransition=nil")
     }
 
