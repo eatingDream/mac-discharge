@@ -47,7 +47,7 @@ final class PanelUIState: ObservableObject {
     @Published var pendingConfirm: HighImpactAction? = nil
     @Published var dontAskAgainChecked: Bool = false
     @Published var monitorBodyHeight: CGFloat = 387
-    @Published var settingsBodyHeight: CGFloat = 382.5
+    @Published var settingsBodyHeight: CGFloat = 393.5
     @Published var availableBodyHeight: CGFloat = 860
 
     var headerHeight: CGFloat = 38
@@ -192,7 +192,10 @@ final class MonitorViewModel: ObservableObject {
     private let pollQueue = DispatchQueue(label: "com.macdischarge.menubar.poll")
     private let updateQueue = DispatchQueue(label: "com.macdischarge.menubar.update", qos: .utility)
     private static let lastUpdateCheckKey = "com.macdischarge.lastUpdateCheckAt"
+    private static let lastRateLimitAtKey = "com.macdischarge.lastUpdateRateLimitAt"
     private var timer: Timer?
+    private var initialUpdateWorkItem: DispatchWorkItem?
+    private var backgroundUpdateTimer: Timer?
     private let maxSamples = 36
     private var isPolling: Bool = false
     private var pendingForcedRefresh: Bool = false
@@ -241,8 +244,20 @@ final class MonitorViewModel: ObservableObject {
             })
         }
 
+        prefs.onAutoUpdateChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            if enabled {
+                if case .updateAvailable = self.updateState {
+                    self.installAvailableUpdate(automatic: true)
+                } else {
+                    self.checkForUpdatesIfDue()
+                }
+            }
+        }
+
         refresh()
         rescheduleTimer()
+        scheduleBackgroundUpdateChecks(includeInitialDelay: true)
     }
 
     deinit {
@@ -252,6 +267,7 @@ final class MonitorViewModel: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        cancelBackgroundUpdateChecks()
         if let obs = powerStateObserver {
             NotificationCenter.default.removeObserver(obs)
             powerStateObserver = nil
@@ -294,12 +310,76 @@ final class MonitorViewModel: ObservableObject {
         isSleeping = true
         timer?.invalidate()
         timer = nil
+        cancelBackgroundUpdateChecks()
     }
 
     private func resumePollingFromWake() {
         isSleeping = false
         rescheduleTimer()
         refresh(force: true)
+        scheduleBackgroundUpdateChecks(includeInitialDelay: false)
+        if prefs.autoUpdateEnabled && isBackgroundUpdateDue() {
+            scheduleDeferredUpdateCheck(afterSeconds: 15)
+        }
+    }
+
+    private func cancelBackgroundUpdateChecks() {
+        initialUpdateWorkItem?.cancel()
+        initialUpdateWorkItem = nil
+        backgroundUpdateTimer?.invalidate()
+        backgroundUpdateTimer = nil
+    }
+
+    private func scheduleDeferredUpdateCheck(afterSeconds delay: TimeInterval) {
+        initialUpdateWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.runBackgroundAutoUpdateTick()
+        }
+        initialUpdateWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func scheduleBackgroundUpdateChecks(includeInitialDelay: Bool) {
+        cancelBackgroundUpdateChecks()
+        guard !isSleeping else { return }
+
+        if includeInitialDelay {
+            scheduleDeferredUpdateCheck(afterSeconds: ReleaseConstants.initialAutoCheckDelaySeconds)
+        }
+
+        let bgTimer = Timer(
+            timeInterval: ReleaseConstants.backgroundAutoCheckIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
+            self?.runBackgroundAutoUpdateTick()
+        }
+        bgTimer.tolerance = 300
+        RunLoop.main.add(bgTimer, forMode: .common)
+        self.backgroundUpdateTimer = bgTimer
+    }
+
+    private func isRateLimitActive() -> Bool {
+        guard let rateTs = UserDefaults.standard.object(forKey: Self.lastRateLimitAtKey) as? Double else {
+            return false
+        }
+        return Date().timeIntervalSince1970 - rateTs < ReleaseConstants.autoCheckThrottleSeconds
+    }
+
+    private func isBackgroundUpdateDue() -> Bool {
+        if isRateLimitActive() { return false }
+        guard let lastTs = UserDefaults.standard.object(forKey: Self.lastUpdateCheckKey) as? Double else {
+            return true
+        }
+        return Date().timeIntervalSince1970 - lastTs >= ReleaseConstants.autoCheckThrottleSeconds
+    }
+
+    private func runBackgroundAutoUpdateTick() {
+        guard !isSleeping, prefs.autoUpdateEnabled, !isRateLimitActive() else { return }
+        if case .updateAvailable = updateState {
+            installAvailableUpdate(automatic: true)
+            return
+        }
+        checkForUpdates(userInitiated: false)
     }
 
     func syncPublishedSnapshot() {
@@ -853,14 +933,13 @@ final class MonitorViewModel: ObservableObject {
         switch updateState {
         case .checking, .installing:
             return
+        case .updateAvailable where prefs.autoUpdateEnabled:
+            installAvailableUpdate(automatic: true)
+            return
         default:
             break
         }
-        if let lastTs = UserDefaults.standard.object(forKey: Self.lastUpdateCheckKey) as? Double {
-            if Date().timeIntervalSince1970 - lastTs < ReleaseConstants.autoCheckThrottleSeconds {
-                return
-            }
-        }
+        guard isBackgroundUpdateDue() else { return }
         checkForUpdates(userInitiated: false)
     }
 
@@ -887,6 +966,7 @@ final class MonitorViewModel: ObservableObject {
                 let result = try ReleaseUpdater.checkForUpdate()
                 DispatchQueue.main.async {
                     UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastUpdateCheckKey)
+                    UserDefaults.standard.removeObject(forKey: Self.lastRateLimitAtKey)
                     switch result {
                     case .upToDate(let current, _):
                         self.updateState = .upToDate(current: current)
@@ -894,44 +974,126 @@ final class MonitorViewModel: ObservableObject {
                         self.updateState = .noPublishedRelease(current: current)
                     case .updateAvailable(let info):
                         self.updateState = .updateAvailable(info)
+                        if !userInitiated && !self.isSleeping && self.prefs.autoUpdateEnabled {
+                            self.installAvailableUpdate(automatic: true)
+                        }
                     }
                 }
             } catch let err as ReleaseUpdaterError {
                 DispatchQueue.main.async {
                     if case .rateLimited = err {
-                        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastUpdateCheckKey)
+                        let now = Date().timeIntervalSince1970
+                        UserDefaults.standard.set(now, forKey: Self.lastUpdateCheckKey)
+                        UserDefaults.standard.set(now, forKey: Self.lastRateLimitAtKey)
                     }
-                    self.updateState = .error(err.localizedMessage(lang: self.prefs.ipcLang))
+                    if userInitiated {
+                        self.updateState = .error(err.localizedMessage(lang: self.prefs.ipcLang))
+                    } else if case .checking = self.updateState {
+                        self.updateState = .idle
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.updateState = .error(self.localizedCaughtError(error))
+                    if userInitiated {
+                        self.updateState = .error(self.localizedCaughtError(error))
+                    } else if case .checking = self.updateState {
+                        self.updateState = .idle
+                    }
                 }
             }
         }
     }
 
-    func installAvailableUpdate() {
+    func installAvailableUpdate(automatic: Bool = false) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.installAvailableUpdate() }
+            DispatchQueue.main.async { [weak self] in self?.installAvailableUpdate(automatic: automatic) }
             return
         }
         guard case .updateAvailable(let info) = updateState else { return }
         updateState = .installing(info)
-        inlineNotice = NoticeBanner(
-            text: prefs.t("正在下载并校验 \(info.tagName)…", "Downloading & verifying \(info.tagName)…"),
-            tone: .info
-        )
+        if !automatic {
+            inlineNotice = NoticeBanner(
+                text: prefs.t("正在升级至 \(info.tagName)…", "Upgrading to \(info.tagName)…"),
+                tone: .info
+            )
+        }
 
         updateQueue.async { [weak self] in
             guard let self = self else { return }
+
+            // 1. Try zero-prompt root-daemon self-upgrade first (`v2.4.0+`).
+            let upgradeClient = IPCClient(keepAlive: false)
+            var useLegacyFallback = false
             do {
+                let resp = try upgradeClient.send(IPCRequest(command: "apply_upgrade", noLaunch: false))
+                if resp.ok {
+                    DispatchQueue.main.async {
+                        if let installedTag = resp.upgradedVersion {
+                            self.updateState = .upToDate(current: installedTag)
+                        } else if resp.message == "no_published_release" {
+                            self.updateState = .noPublishedRelease(current: resp.currentVersion ?? "v\(BuildVersion.version)")
+                        } else {
+                            self.updateState = .upToDate(current: resp.currentVersion ?? "v\(BuildVersion.version)")
+                        }
+                        self.inlineNotice = nil
+                    }
+                    return
+                }
+                if ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(response: resp) {
+                    useLegacyFallback = true
+                } else {
+                    let msg = self.localizedResponseError(
+                        resp,
+                        defaultZh: "自动升级失败",
+                        defaultEn: "Upgrade failed"
+                    )
+                    DispatchQueue.main.async {
+                        self.updateState = .error(msg)
+                        if !automatic {
+                            self.inlineNotice = NoticeBanner(text: msg, tone: .error)
+                        }
+                    }
+                    return
+                }
+            } catch {
+                if ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(error: error) {
+                    useLegacyFallback = true
+                } else {
+                    let msg = self.localizedCaughtError(error)
+                    DispatchQueue.main.async {
+                        self.updateState = .error(msg)
+                        if !automatic {
+                            self.inlineNotice = NoticeBanner(text: msg, tone: .error)
+                        }
+                    }
+                    return
+                }
+            }
+
+            guard useLegacyFallback else { return }
+
+            // 2. Background automatic checks never pop unsolicited osascript password dialogs;
+            //    keep .updateAvailable(info) ready so manual "Upgrade" bootstraps pre-v2.4.0 daemons cleanly.
+            if automatic {
+                DispatchQueue.main.async {
+                    self.updateState = .updateAvailable(info)
+                }
+                return
+            }
+
+            do {
+                DispatchQueue.main.async {
+                    self.inlineNotice = NoticeBanner(
+                        text: self.prefs.t("正在下载并校验 \(info.tagName)…", "Downloading & verifying \(info.tagName)…"),
+                        tone: .info
+                    )
+                }
                 let staged = try ReleaseUpdater.stageVerifiedRelease(info)
                 DispatchQueue.main.async {
                     self.inlineNotice = NoticeBanner(
                         text: self.prefs.t(
-                            "校验通过，请在系统弹窗中授权安装升级…",
-                            "Verified. Authorize installation in the system prompt…"
+                            "校验通过，请在系统弹窗中完成首次升级授权…",
+                            "Verified. Authorize bootstrap upgrade in the system prompt…"
                         ),
                         tone: .info
                     )

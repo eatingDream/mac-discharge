@@ -7,7 +7,7 @@ Guidance for AI coding agents and contributors working in `mac-discharge`. Human
 - `Package.swift` — SwiftPM manifest (`swift-tools-version: 5.9`, `platforms: [.macOS(.v13)]`) with zero external package dependencies.
 - `Sources/CSMCBridge/` — C IOKit/AppleSMC bridge (`smc_bridge.c`, `include/smc_bridge.h`) with keyinfo caching, single-open key probing, USB-PD SOP caching, `AppleSmartBatteryPack` temperature reads (`0.01 °C`), `IOPSNotification`, and `IORegisterForSystemPower`.
 - `Sources/IPCProtocol/` — Pure `Foundation` + `Darwin` IPC v2 wire models (`Models.swift`), `IPCClient.swift` (verifies root peer UID via `getpeereid`), and localized error-code formatting (`EN`/`ZH`).
-- `Sources/WatchdogCore/` — Core daemon logic: `SMCController.swift`, `SleepGuard.swift` (non-clobbering `SleepDisabled` guard), `WatchdogLogic.swift` (range cycling, normal ceiling, thermal cutoff), `PeerAuthorizer.swift` (`LOCAL_PEERTOKEN` + SHA-256 `CDHash` allowlist), and `IPCServer.swift`.
+- `Sources/WatchdogCore/` — Core daemon logic: `SMCController.swift`, `SleepGuard.swift` (non-clobbering `SleepDisabled` guard), `WatchdogLogic.swift` (range cycling, normal ceiling, thermal cutoff), `PeerAuthorizer.swift` (`LOCAL_PEERTOKEN` + SHA-256 `CDHash` allowlist), `DaemonSelfUpdater.swift` (descriptor-pinned zero-prompt atomic self-upgrade), and `IPCServer.swift`.
 - `Sources/Daemon/` — Slim root daemon executable (`main.swift`) parked on `dispatchMain()` with GCD signal sources (`SIGTERM`/`SIGINT`/`SIGHUP`) and adaptive coalesced timers.
 - `Sources/CLI/` — Unprivileged `mac-discharge` CLI (`main.swift`), linking `IPCProtocol` only (zero `IOKit`).
 - `Sources/MenuBarApp/` — Unprivileged `MacDischarge.app` SwiftUI/AppKit menu bar app, linking `IPCProtocol` only (zero `IOKit`).

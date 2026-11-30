@@ -17,7 +17,7 @@ Global option: `--lang <auto|zh|en>` (or `MACDISCHARGE_LANG` env var). Exit code
 | `full-charge` | `[--json]` | Switch to `normal` mode with ceiling temporarily paused (preserves saved `normalMaxBatteryPercent`) |
 | `toggle` | `[--json]` | Atomically toggle between `managed` and `normal` |
 | `config` | `[--min 10-80] [--max 30-100] [--normal-max 50-100] [--clamshell-keep-awake <on\|off>] [--json]` | Update persisted bounds (`max - min >= 20`, `normal-max` `50..100`) |
-| `upgrade` | `[--check] [--yes] [--json]` | Check GitHub Releases (`eatingDream/mac-discharge`) or validate tar safety and upgrade via `sudo` (anti-downgrade, zero background polling) |
+| `upgrade` | `[--check] [--yes] [--no-launch] [--json]` | Check GitHub Releases (`eatingDream/mac-discharge`) or perform zero-prompt in-daemon atomic upgrade via IPC `apply_upgrade` (anti-downgrade, `CDHash`-verified; falls back to `sudo` only if daemon is offline or pre-`v2.4.0`) |
 | `version` | *(none)* | Print CLI version, IPC API version, and live daemon handshake info |
 
 ## `PowerStatus` JSON Schema (`mac-discharge status --json`)
@@ -50,7 +50,7 @@ Global option: `--lang <auto|zh|en>` (or `MACDISCHARGE_LANG` env var). Exit code
 - **Framing**: Newline-delimited JSON (`<= 64 KiB` per frame, `3s` read deadline, `30s` idle timeout for persistent keep-alive clients capped separately from one-shot CLI connections).
 - **Mutual Peer Verification**:
   - **Client -> Daemon**: `IPCClient` checks `getpeereid(fd) == 0` (`uid == 0`) immediately after `connect()`.
-  - **Daemon -> Client**: `IPCServer` validates `getpeereid` matches `root` (`uid == 0`) or the active `/dev/console` UID (`uid >= 500`, re-checked after reading the frame). Mutating commands (`set_mode`, `set_enabled`, `toggle`, `set_config`, `force_discharge`, `force_recharge`) additionally verify `LOCAL_PEERTOKEN` (`audit_token_t`) via `SecCodeCopyGuestWithAttributes` against SHA-256 `CDHash` entries in root-owned `/Library/Application Support/MacDischarge/allowed_clients.json`. Lifecycle commands (`prepare_upgrade`, `restore_and_stop`) are restricted to `uid == 0`.
+  - **Daemon -> Client**: `IPCServer` validates `getpeereid` matches `root` (`uid == 0`) or the active `/dev/console` UID (`uid >= 500`, re-checked after reading the frame). Mutating commands (`set_mode`, `set_enabled`, `toggle`, `set_config`, `force_discharge`, `force_recharge`, `apply_upgrade`) additionally verify `LOCAL_PEERTOKEN` (`audit_token_t`) via `SecCodeCopyGuestWithAttributes` against SHA-256 `CDHash` entries in root-owned `/Library/Application Support/MacDischarge/allowed_clients.json`. `apply_upgrade` accepts zero client-supplied URLs or file paths (fetching only from pinned GitHub HTTPS hosts into a `root:wheel 0700` staging directory, verifying `codesign --verify --strict` before descriptor-pinned atomic swap + `prepare_upgrade` state handoff). Lifecycle commands (`prepare_upgrade`, `restore_and_stop`) are restricted to `uid == 0`.
 - **Optimistic Concurrency & Errors**: Clients may send `expectedInstanceId` and `expectedStateRev` on mutating requests. Responses return `ok`, optional `errorCode` (`String?`), fallback `error` (`String?`), `handshake`, and `status`.
 
 ## AppleSMC & IOKit Key Matrix (Apple Silicon `arm64`)

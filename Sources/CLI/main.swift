@@ -138,8 +138,8 @@ private func printUsage(lang: IPCLanguage) {
           mac-discharge config [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake <on|off>] [--json]
               修改区间 [min, max]（max - min >= 20）、充电上限（50~100%，100=充满 100%）或合盖保持唤醒开关
 
-          mac-discharge upgrade [--check] [--yes] [--json]
-              检查 GitHub Releases 最新版本，或校验归档安全后提权升级
+          mac-discharge upgrade [--check] [--yes] [--no-launch] [--json]
+              检查 GitHub Releases 最新版本，或通过已授权守护进程免密升级（旧版守护进程回退 sudo）
 
           mac-discharge version
               查看前台 CLI 与后台服务版本
@@ -179,8 +179,8 @@ private func printUsage(lang: IPCLanguage) {
           mac-discharge config [--min <10-80>] [--max <30-100>] [--normal-max <50-100>] [--clamshell-keep-awake <on|off>] [--json]
               Update Range Cycle [min, max] (gap >= 20), Charge Limit (50-100; 100 = Full 100%), or Keep Awake Closed
 
-          mac-discharge upgrade [--check] [--yes] [--json]
-              Check GitHub Releases or verify tar safety and upgrade with sudo
+          mac-discharge upgrade [--check] [--yes] [--no-launch] [--json]
+              Check GitHub Releases or perform zero-prompt daemon upgrade (falls back to sudo if offline)
 
           mac-discharge version
               Show CLI version and running daemon handshake info
@@ -523,6 +523,7 @@ private struct ParsedOptions {
     var clamshellOpt: Bool? = nil
     var checkOnly = false
     var assumeYes = false
+    var noLaunch = false
 }
 
 private func parseOptions(
@@ -560,6 +561,12 @@ private func parseOptions(
                 return nil
             }
             opts.assumeYes = true
+        case "--no-launch":
+            guard allowUpgradeFlags else {
+                fputs(t(lang, "错误: 子命令 \(cmd) 不支持 --no-launch 参数。\n", "Error: '\(cmd)' does not accept --no-launch.\n"), stderr)
+                return nil
+            }
+            opts.noLaunch = true
         case "--min":
             guard allowRange else {
                 fputs(t(lang, "错误: 子命令 \(cmd) 不支持 --min 参数。\n", "Error: '\(cmd)' does not accept --min.\n"), stderr)
@@ -669,7 +676,7 @@ private func printUpgradeJSON(_ payload: UpgradeJSONPayload) {
     }
 }
 
-private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix: String) -> Int32 {
+private func runUpgradeCommand(opts: ParsedOptions, client: IPCClient, lang: IPCLanguage, errPrefix: String) -> Int32 {
     do {
         let checkResult = try ReleaseUpdater.checkForUpdate()
         switch checkResult {
@@ -738,7 +745,7 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                     ))
                 } else {
                     print(msg)
-                    print(t(lang, "运行 'mac-discharge upgrade' 可下载并安装。", "Run 'mac-discharge upgrade' to download and install."))
+                    print(t(lang, "运行 'mac-discharge upgrade --yes' 可直接免密升级。", "Run 'mac-discharge upgrade --yes' to install."))
                 }
                 return 0
             }
@@ -762,18 +769,82 @@ private func runUpgradeCommand(opts: ParsedOptions, lang: IPCLanguage, errPrefix
                 }
             }
 
+            // 1. Prefer zero-sudo in-daemon upgrade when daemon >= v2.4.0 is running.
             if !opts.jsonOutput {
-                print(t(lang, "正在下载并校验归档 \(info.archiveName)…", "Downloading and validating \(info.archiveName)…"))
+                print(t(lang, "正在通过后台服务升级至 \(info.tagName)…", "Upgrading to \(info.tagName) via background daemon…"))
+            }
+            var useLegacySudoFallback = false
+            do {
+                let resp = try client.send(IPCRequest(command: "apply_upgrade", noLaunch: opts.noLaunch))
+                if resp.ok {
+                    let emit = { (status: String, cur: String, rem: String?, matched: ReleaseInfo?, msg: String) -> Int32 in
+                        if opts.jsonOutput {
+                            printUpgradeJSON(UpgradeJSONPayload(
+                                status: status, currentVersion: cur, remoteVersion: rem, updateAvailable: false,
+                                archiveName: matched?.archiveName, archiveURL: matched?.archiveURL.absoluteString,
+                                htmlURL: matched?.htmlURL.absoluteString, message: msg
+                            ))
+                        } else {
+                            print(msg)
+                        }
+                        return 0
+                    }
+                    if let targetVer = resp.upgradedVersion {
+                        return emit(
+                            "upgraded", resp.currentVersion ?? currentTag, targetVer,
+                            targetVer == info.tagName ? info : nil,
+                            t(lang, "已将 MacDischarge 免密升级至 \(targetVer)。", "Upgraded MacDischarge to \(targetVer).")
+                        )
+                    }
+                    let daemonCurrent = resp.currentVersion ?? currentTag
+                    if resp.message == "no_published_release" {
+                        return emit(
+                            "no_published_release", daemonCurrent, nil, nil,
+                            t(lang, "暂未发布公开 GitHub Release 版本（当前 \(daemonCurrent)）。", "No public GitHub Release published yet (current: \(daemonCurrent)).")
+                        )
+                    }
+                    return emit(
+                        "up_to_date", daemonCurrent, resp.remoteVersion, nil,
+                        t(lang, "MacDischarge 已是最新版本（\(daemonCurrent)）。", "MacDischarge is up to date (\(daemonCurrent)).")
+                    )
+                }
+                if ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(response: resp) {
+                    useLegacySudoFallback = true
+                } else {
+                    let msg = formatResponseError(resp, defaultZh: "升级失败", defaultEn: "Upgrade failed", lang: lang)
+                    fputs("\(errPrefix): \(msg)\n", stderr)
+                    return 1
+                }
+            } catch {
+                if ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(error: error) {
+                    useLegacySudoFallback = true
+                } else {
+                    fputs("\(errPrefix): \(formatCaughtError(error, lang: lang))\n", stderr)
+                    return 1
+                }
+            }
+
+            // 2. Legacy fallback ONLY when daemon is pre-v2.4.0 (unknown_command) or unreachable.
+            guard useLegacySudoFallback else { return 1 }
+            guard isatty(STDIN_FILENO) != 0 else {
+                fputs(
+                    "\(errPrefix): \(t(lang, "当前守护进程版本低于 v2.4.0，不支持后台无终端自动升级；请先手动执行一次 'mac-discharge upgrade' 或在菜单栏点击升级完成首次授权。\n", "Running daemon predates v2.4.0 zero-prompt self-upgrade; run 'mac-discharge upgrade' in an interactive terminal or click Upgrade in the menu bar once.\n"))",
+                    stderr
+                )
+                return 2
+            }
+            if !opts.jsonOutput {
+                print(t(lang, "当前守护进程尚不支持免密自升级，正在下载并校验归档 \(info.archiveName)…", "Running daemon predates self-upgrade; downloading and validating \(info.archiveName)…"))
             }
             let staged = try ReleaseUpdater.stageVerifiedRelease(info)
             if !opts.jsonOutput {
                 print(t(
                     lang,
-                    "归档安全校验通过，正在通过 sudo 安装…",
+                    "归档安全校验通过，正在通过 sudo 完成首次自升级引导…",
                     "Archive safety validated. Running privileged installer via sudo…"
                 ))
             }
-            try ReleaseUpdater.runPrivilegedCLIUpgrade(staged: staged, noLaunch: false)
+            try ReleaseUpdater.runPrivilegedCLIUpgrade(staged: staged, noLaunch: opts.noLaunch)
             let doneMsg = t(
                 lang,
                 "已将 MacDischarge 升级至 \(info.tagName)。",
@@ -819,6 +890,10 @@ private func runCLI() -> Int32 {
 
     if cmd == "-h" || cmd == "--help" || cmd == "help" {
         printUsage(lang: lang)
+        return 0
+    }
+    if cmd == "-V" || cmd == "--version" {
+        print("v\(BuildVersion.version)")
         return 0
     }
 
@@ -1101,7 +1176,7 @@ private func runCLI() -> Int32 {
         ) else {
             return 2
         }
-        return runUpgradeCommand(opts: opts, lang: lang, errPrefix: errPrefix)
+        return runUpgradeCommand(opts: opts, client: client, lang: lang, errPrefix: errPrefix)
 
     default:
         fputs("\(errPrefix): \(t(lang, "未知子命令 '\(cmd)'", "unknown command '\(cmd)'"))\n\n", stderr)

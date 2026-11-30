@@ -1335,6 +1335,19 @@ public final class DischargeController {
         return st
     }
 
+    public func cancelUpgradeHandoff() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !shuttingDown else { return }
+        frozenForLifecycle = false
+        upgradeHandoffArmed = false
+        handoffBootUUID = nil
+        handoffUptimeDeadline = nil
+        handoffStore.clear()
+        bumpRevLocked()
+        refreshCachedStatusLocked(telem: nil)
+    }
+
     // Root-only strict restore before uninstall/bootout. Persists normal/disabled state and verifies hardware + SleepGuard.
     public func restoreAndStop() throws -> PowerStatus {
         lock.lock()

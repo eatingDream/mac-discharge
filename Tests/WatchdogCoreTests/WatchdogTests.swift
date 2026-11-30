@@ -1247,7 +1247,14 @@ private enum WatchdogTestCases {
             IPCErrorCode.sleepGuardTimedOut,
             IPCErrorCode.sleepGuardReadFailed,
             IPCErrorCode.sleepGuardReadbackMismatch,
-            IPCErrorCode.sleepGuardCorruptSnapshot
+            IPCErrorCode.sleepGuardCorruptSnapshot,
+            IPCErrorCode.upgradeRateLimited,
+            IPCErrorCode.upgradeUntrustedURL,
+            IPCErrorCode.upgradeNetworkFailed,
+            IPCErrorCode.upgradeInvalidRelease,
+            IPCErrorCode.upgradeAssetTooLarge,
+            IPCErrorCode.upgradeUnsafeArchive,
+            IPCErrorCode.upgradeFailed
         ]
 
         for code in allCodes {
@@ -1480,6 +1487,43 @@ private enum WatchdogTestCases {
             rejectedSlip = true
         }
         check(rejectedSlip, "tarball containing ../ traversal must be rejected")
+
+        // 4. Uncompressed extraction-bomb (>150 MiB logical entry size inside tiny gzip) rejected before extraction
+        let bombTar = workDir.appendingPathComponent("tarbomb.tar.gz")
+        let pyBomb = Process()
+        pyBomb.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        pyBomb.arguments = [
+            "-c",
+            """
+            import io, tarfile, sys
+            class ZeroReader:
+                def __init__(self, n): self.rem = n
+                def read(self, sz=-1):
+                    if self.rem <= 0: return b""
+                    k = self.rem if sz < 0 else min(sz, self.rem)
+                    self.rem -= k
+                    return b"\\x00" * k
+            with tarfile.open(sys.argv[1], "w:gz", compresslevel=1) as tf:
+                for name in ["./scripts/install.sh", "./bin/mac-discharge", "./bin/mac-discharge-daemon", "./MacDischarge.app/Contents/MacOS/MacDischarge"]:
+                    info = tarfile.TarInfo(name)
+                    info.size = 1
+                    tf.addfile(info, io.BytesIO(b"x"))
+                bomb = tarfile.TarInfo("./MacDischarge.app/Contents/Resources/huge.bin")
+                bomb.size = 160 * 1024 * 1024
+                tf.addfile(bomb, ZeroReader(bomb.size))
+            """,
+            bombTar.path
+        ]
+        try pyBomb.run()
+        pyBomb.waitUntilExit()
+        check(pyBomb.terminationStatus == 0, "python3 test tar-bomb fixture created")
+        var rejectedBomb = false
+        do {
+            try ReleaseUpdater.validateArchiveSafety(at: bombTar)
+        } catch ReleaseUpdaterError.unsafeArchive(let detail) {
+            rejectedBomb = detail.contains("exceed")
+        }
+        check(rejectedBomb, "tarball exceeding 150 MiB uncompressed limit must be rejected by size budget check")
     }
 
     static func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws {
@@ -1892,6 +1936,492 @@ private enum WatchdogTestCases {
         let victimAfter = try Data(contentsOf: URL(fileURLWithPath: victimPath))
         check(victimAfter == victimOriginal, "symlink target contents remain untouched")
     }
+
+    static func applyUpgradeAuthorizationWireAndFallbackDetection() throws {
+        // 1. PeerCodeSignInspector & CDHashPeerAuthorizer matrix for "apply_upgrade"
+        check(PeerCodeSignInspector.isMutatingCommand("apply_upgrade"), "apply_upgrade must be classified as a mutating command")
+        check(!PeerCodeSignInspector.isMutatingCommand("status"), "status must remain read-only")
+
+        let allowPath = NSTemporaryDirectory() + "md-allow-upg-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: allowPath) }
+        let trustedHash = String(repeating: "c", count: 40)
+        let unlistedHash = String(repeating: "d", count: 40)
+
+        let authorizer = CDHashPeerAuthorizer(allowlistPath: allowPath, requireRootOwnedFile: false)
+        let rootPeer = PeerIdentity(uid: 0, isRoot: true, isConsoleUser: false, cdhash: nil)
+        let trustedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: trustedHash)
+        let unlistedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: unlistedHash)
+        let unsignedConsole = PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: nil)
+        let nonConsoleUser = PeerIdentity(uid: 502, isRoot: false, isConsoleUser: false, cdhash: trustedHash)
+
+        // Missing allowlist rejects console user while allowing root
+        check(authorizer.authorize(peer: rootPeer, command: "apply_upgrade") == nil, "root peer allowed apply_upgrade")
+        check(
+            authorizer.authorize(peer: trustedConsole, command: "apply_upgrade")?.errorCode == IPCErrorCode.unauthorizedClientAllowlistMissing,
+            "missing allowlist rejects apply_upgrade"
+        )
+        check(
+            authorizer.authorize(peer: nonConsoleUser, command: "apply_upgrade")?.errorCode == IPCErrorCode.unauthorizedNonConsoleUser,
+            "non-console user denied apply_upgrade even with matching CDHash"
+        )
+        check(
+            authorizer.authorize(peer: unsignedConsole, command: "apply_upgrade")?.errorCode == IPCErrorCode.peerIdentityUnverifiable,
+            "unsigned peer without CDHash denied apply_upgrade"
+        )
+
+        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [trustedHash])).write(
+            to: URL(fileURLWithPath: allowPath),
+            options: .atomic
+        )
+        check(authorizer.authorize(peer: trustedConsole, command: "apply_upgrade") == nil, "console peer with listed CDHash allowed apply_upgrade")
+        check(
+            authorizer.authorize(peer: unlistedConsole, command: "apply_upgrade")?.errorCode == IPCErrorCode.unauthorizedClientBinary,
+            "console peer with unlisted CDHash denied apply_upgrade"
+        )
+        check(
+            authorizer.authorize(peer: rootPeer, command: "apply_upgrade_custom_url")?.errorCode == IPCErrorCode.unknownCommand,
+            "unknown command rejected even for root"
+        )
+
+        // 2. Wire serialization: zero URL/path fields in IPCRequest; attacker-injected keys ignored
+        let injectedJSON = #"{"command":"apply_upgrade","noLaunch":true,"archiveURL":"https://evil.invalid/a.tar.gz","tarPath":"/tmp/pwn.tar.gz"}"#
+        let decodedReq = try JSONDecoder().decode(IPCRequest.self, from: Data(injectedJSON.utf8))
+        check(decodedReq.command == "apply_upgrade" && decodedReq.noLaunch == true, "apply_upgrade decodes command and noLaunch")
+        let reencodedObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decodedReq)) as? [String: Any]
+        check(
+            reencodedObj?["archiveURL"] == nil && reencodedObj?["tarPath"] == nil,
+            "IPCRequest wire schema strips/excludes any client archiveURL or tarPath fields"
+        )
+
+        // Timeout constants
+        check(IPCClient.defaultTimeoutSeconds == 5, "normal IPCClient default timeout stays 5s")
+        check(IPCClient.upgradeTimeoutSeconds == 180, "apply_upgrade IPCClient timeout is 180s")
+        check(
+            ReleaseUpdater.ipcErrorCode(for: .assetTooLarge(name: "x.tar.gz", sizeBytes: 60_000_000, maxBytes: 50_000_000))
+                == IPCErrorCode.upgradeAssetTooLarge,
+            "assetTooLarge maps to dedicated upgrade_asset_too_large errorCode"
+        )
+
+        // IPCResponse upgrade metadata round-trip
+        let upgResp = IPCResponse(
+            ok: true,
+            message: "upgraded",
+            currentVersion: "v2.3.0",
+            remoteVersion: "v2.4.0",
+            upgradedVersion: "v2.4.0"
+        )
+        let decodedResp = try JSONDecoder().decode(IPCResponse.self, from: JSONEncoder().encode(upgResp))
+        check(
+            decodedResp.ok && decodedResp.currentVersion == "v2.3.0" && decodedResp.upgradedVersion == "v2.4.0",
+            "IPCResponse preserves currentVersion and upgradedVersion"
+        )
+
+        // 3. CLI / MenuBarApp legacy fallback predicate
+        check(
+            ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(
+                response: IPCResponse(ok: false, errorCode: IPCErrorCode.unknownCommand, error: "Unsupported command: apply_upgrade")
+            ),
+            "pre-v2.4.0 unknown_command triggers privileged fallback"
+        )
+        check(
+            ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(
+                response: IPCResponse(ok: false, apiVersion: nil, errorCode: nil, error: "Unsupported command")
+            ),
+            "legacy v1 unsupported command error triggers privileged fallback"
+        )
+        check(
+            ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(error: IPCError.daemonUnavailable),
+            "offline daemon socket triggers privileged fallback"
+        )
+        for nonFallbackResp in [
+            IPCResponse(ok: true, upgradedVersion: "v2.4.0"),
+            IPCResponse(ok: false, errorCode: IPCErrorCode.unauthorizedClientBinary, error: "bad hash"),
+            IPCResponse(ok: false, errorCode: IPCErrorCode.unauthorizedNonConsoleUser, error: "non-console"),
+            IPCResponse(ok: false, errorCode: IPCErrorCode.upgradeUnsafeArchive, error: "bad archive"),
+            IPCResponse(ok: false, errorCode: IPCErrorCode.upgradeUntrustedURL, error: "bad host")
+        ] {
+            check(
+                !ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(response: nonFallbackResp),
+                "must NOT fall back on response \(nonFallbackResp.errorCode ?? "ok")"
+            )
+        }
+        check(
+            !ReleaseUpdater.shouldFallbackToPrivilegedUpgrade(
+                error: IPCError.socketError("Untrusted server peer uid=501 (expected uid=0)")
+            ),
+            "must NOT fall back when daemon socket peer UID is untrusted"
+        )
+    }
+
+    static func daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws {
+        let fm = FileManager.default
+        let resolvedTmpBase: String = {
+            guard let cReal = realpath(fm.temporaryDirectory.path, nil) else {
+                return fm.temporaryDirectory.path
+            }
+            defer { free(cReal) }
+            return String(cString: cReal)
+        }()
+        let sandbox = URL(fileURLWithPath: resolvedTmpBase, isDirectory: true)
+            .appendingPathComponent("md-selfupg-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let supportDir = sandbox.appendingPathComponent("support", isDirectory: true)
+        let libexecDir = sandbox.appendingPathComponent("libexec", isDirectory: true)
+        let fakeHome = sandbox.appendingPathComponent("home-user", isDirectory: true)
+        let fixturesDir = sandbox.appendingPathComponent("fixtures", isDirectory: true)
+        try fm.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: libexecDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fixturesDir, withIntermediateDirectories: true)
+
+        func runCmd(_ exe: String, _ args: [String], input: Data? = nil) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            if let input = input {
+                let pipe = Pipe()
+                p.standardInput = pipe
+                try p.run()
+                pipe.fileHandleForWriting.write(input)
+                pipe.fileHandleForWriting.closeFile()
+            } else {
+                try p.run()
+            }
+            p.waitUntilExit()
+            check(p.terminationStatus == 0, "\(exe) \(args.joined(separator: " ")) must succeed")
+        }
+
+        // Helper to compile a tiny arm64 Mach-O with a unique marker constant so each binary gets a distinct SHA-256 CDHash.
+        func buildSignedMachO(at outURL: URL, tagMarker: String, sign: Bool = true) throws {
+            let src = """
+            static const char kMarker[] = "\(tagMarker)";
+            int main(void) { return kMarker[0] == 0 ? 1 : 0; }
+            """
+            try runCmd(
+                "/usr/bin/clang",
+                ["-arch", "arm64", "-mmacosx-version-min=13.0", "-x", "c", "-", "-o", outURL.path],
+                input: Data(src.utf8)
+            )
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: outURL.path)
+            if sign {
+                try runCmd("/usr/bin/codesign", ["--force", "--sign", "-", outURL.path])
+            } else {
+                // Strip linker-generated ad-hoc signature so codesign --verify --strict fails.
+                _ = try? runCmd("/usr/bin/codesign", ["--remove-signature", outURL.path])
+            }
+        }
+
+        func buildReleaseTarball(name: String, markerPrefix: String, signDaemon: Bool = true) throws -> (tarURL: URL, appHash: String?, cliHash: String?) {
+            let pkgRoot = fixturesDir.appendingPathComponent("pkg-\(name)", isDirectory: true)
+            let appMacOS = pkgRoot.appendingPathComponent("MacDischarge.app/Contents/MacOS", isDirectory: true)
+            let binDir = pkgRoot.appendingPathComponent("bin", isDirectory: true)
+            let scriptsDir = pkgRoot.appendingPathComponent("scripts", isDirectory: true)
+            try fm.createDirectory(at: appMacOS, withIntermediateDirectories: true)
+            try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+
+            let infoPlist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>CFBundleExecutable</key>
+                <string>MacDischarge</string>
+                <key>CFBundleIdentifier</key>
+                <string>com.macdischarge.menubar</string>
+                <key>CFBundleName</key>
+                <string>MacDischarge</string>
+                <key>CFBundlePackageType</key>
+                <string>APPL</string>
+                <key>CFBundleShortVersionString</key>
+                <string>\(markerPrefix)</string>
+                <key>CFBundleVersion</key>
+                <string>\(markerPrefix)</string>
+            </dict>
+            </plist>
+            """
+            try Data(infoPlist.utf8).write(to: pkgRoot.appendingPathComponent("MacDischarge.app/Contents/Info.plist"))
+            try Data("#!/bin/bash\nexit 0\n".utf8).write(to: scriptsDir.appendingPathComponent("install.sh"))
+
+            let appBin = appMacOS.appendingPathComponent("MacDischarge")
+            let cliBin = binDir.appendingPathComponent("mac-discharge")
+            let daemonBin = binDir.appendingPathComponent("mac-discharge-daemon")
+
+            try buildSignedMachO(at: appBin, tagMarker: "\(markerPrefix)-app")
+            try buildSignedMachO(at: cliBin, tagMarker: "\(markerPrefix)-cli")
+            try buildSignedMachO(at: daemonBin, tagMarker: "\(markerPrefix)-daemon", sign: signDaemon)
+            try runCmd("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", pkgRoot.appendingPathComponent("MacDischarge.app").path])
+
+            let appH = try? DaemonSelfUpdater.extractVerifiedSHA256CDHash(binaryPath: appBin.path)
+            let cliH = try? DaemonSelfUpdater.extractVerifiedSHA256CDHash(binaryPath: cliBin.path)
+
+            let tarURL = fixturesDir.appendingPathComponent("\(name).tar.gz")
+            var env = ProcessInfo.processInfo.environment
+            env["COPYFILE_DISABLE"] = "1"
+            let tarProc = Process()
+            tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            tarProc.environment = env
+            tarProc.arguments = ["-czf", tarURL.path, "-C", pkgRoot.path, "."]
+            try tarProc.run()
+            tarProc.waitUntilExit()
+            check(tarProc.terminationStatus == 0, "packaged fixture tarball \(name)")
+            return (tarURL, appH, cliH)
+        }
+
+        // Seed initial v2.4.0 live files on disk so we can verify failed upgrades leave them untouched.
+        let installedDaemonURL = libexecDir.appendingPathComponent("mac-discharge-daemon")
+        let allowlistURL = supportDir.appendingPathComponent("allowed_clients.json")
+        let userAppsDir = fakeHome.appendingPathComponent("Applications", isDirectory: true)
+        let userBinDir = fakeHome.appendingPathComponent(".local/bin", isDirectory: true)
+        try fm.createDirectory(at: userAppsDir.appendingPathComponent("MacDischarge.app/Contents/MacOS"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: userBinDir, withIntermediateDirectories: true)
+        try buildSignedMachO(at: userAppsDir.appendingPathComponent("MacDischarge.app/Contents/MacOS/MacDischarge"), tagMarker: "v2.4.0-initial-app")
+        try buildSignedMachO(at: userBinDir.appendingPathComponent("mac-discharge"), tagMarker: "v2.4.0-initial-cli")
+        try buildSignedMachO(at: installedDaemonURL, tagMarker: "v2.4.0-initial-daemon")
+        let initialAppHash = try DaemonSelfUpdater.extractVerifiedSHA256CDHash(
+            binaryPath: userAppsDir.appendingPathComponent("MacDischarge.app/Contents/MacOS/MacDischarge").path
+        )
+        try Data("{\"cdhashes\":[\"\(initialAppHash)\"]}\n".utf8).write(to: allowlistURL)
+
+        let myUID = geteuid()
+        let myGID = getegid()
+        let fakeConsoleUser = ConsoleUserTarget(uid: myUID, gid: myGID, username: "testuser", homeDirectory: fakeHome.path)
+
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let sleepSnap = supportDir.appendingPathComponent("sleep_snapshot.json").path
+        let handoffStore = InMemoryHandoffStore()
+        let rtStore = InMemoryRuntimeStateStore()
+        let cfgStore = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true))
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: sleepSnap),
+            configStore: cfgStore,
+            handoffStore: handoffStore,
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        ctrl.startup()
+        _ = try ctrl.setEnabled(true)
+        check(hw.telemetry.adapterBlocked && sb.sleepDisabled, "active clamshell discharge started prior to upgrade")
+
+        let unsignedFixture = try buildReleaseTarball(name: "unsigned-v2.5.0", markerPrefix: "2.5.0-unsigned", signDaemon: false)
+        let validFixture = try buildReleaseTarball(name: "valid-v2.5.0", markerPrefix: "2.5.0-signed", signDaemon: true)
+
+        func makeReleaseJSON(tag: String, downloadURL: String? = nil) -> Data {
+            let dl = downloadURL ?? "https://github.com/eatingDream/mac-discharge/releases/download/\(tag)/mac-discharge-\(tag)-macos-arm64.tar.gz"
+            return Data("""
+            {
+              "tag_name": "\(tag)",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/eatingDream/mac-discharge/releases/tag/\(tag)",
+              "assets": [
+                {
+                  "name": "mac-discharge-\(tag)-macos-arm64.tar.gz",
+                  "browser_download_url": "\(dl)",
+                  "size": 65536
+                }
+              ]
+            }
+            """.utf8)
+        }
+
+        let countLock = NSLock()
+        var downloadCount = 0
+        var restartCount = 0
+        var lastRestartNoLaunch: Bool?
+        var activeMockTransport = MockReleaseTransport()
+
+        let makeEnv: () -> DaemonUpgradeEnvironment = {
+            DaemonUpgradeEnvironment(
+                supportDir: supportDir.path,
+                allowedClientsPath: allowlistURL.path,
+                installedDaemonPath: installedDaemonURL.path,
+                rootHierarchyCheckPaths: [
+                    (supportDir.path, true),
+                    (libexecDir.path, true)
+                ],
+                requireRootOwnership: false,
+                currentVersionProvider: { "2.4.0" },
+                transportFactory: { activeMockTransport },
+                consoleUserResolver: { fakeConsoleUser },
+                stopMenuBarAppHandler: { _ in },
+                prepareUpgradeHandoff: { ttl in try ctrl.prepareForUpgrade(ttlSeconds: ttl) },
+                cancelUpgradeHandoff: { ctrl.cancelUpgradeHandoff() },
+                schedulePostUpgradeRestart: { _, _, noLaunch in
+                    countLock.lock()
+                    restartCount += 1
+                    lastRestartNoLaunch = noLaunch
+                    countLock.unlock()
+                }
+            )
+        }
+
+        // 1. Anti-downgrade & same-version -> .upToDate with 0 downloads and 0 restarts
+        for sameOrOlder in ["v2.3.0", "v2.4.0"] {
+            let t = MockReleaseTransport()
+            t.fetchHandler = { _, _, _ in (makeReleaseJSON(tag: sameOrOlder), 200) }
+            activeMockTransport = t
+            let updater = DaemonSelfUpdater(environment: makeEnv())
+            let res = try updater.applyUpgrade(noLaunch: false)
+            check(res == .upToDate(currentVersion: "v2.4.0", remoteVersion: sameOrOlder), "\(sameOrOlder) returns .upToDate")
+            check(restartCount == 0, "no restart scheduled on .upToDate")
+        }
+
+        // 2. Unsigned daemon binary inside archive rejected BEFORE touching live files; staging cleaned up
+        let tUnsigned = MockReleaseTransport()
+        tUnsigned.fetchHandler = { _, _, _ in (makeReleaseJSON(tag: "v2.5.0"), 200) }
+        tUnsigned.downloadHandler = { _, dst, _ in
+            try fm.copyItem(at: unsignedFixture.tarURL, to: dst)
+            return 200
+        }
+        activeMockTransport = tUnsigned
+        let badSigUpdater = DaemonSelfUpdater(environment: makeEnv())
+        var rejectedBadSig = false
+        do {
+            _ = try badSigUpdater.applyUpgrade(noLaunch: false)
+        } catch ReleaseUpdaterError.unsafeArchive {
+            rejectedBadSig = true
+        }
+        check(rejectedBadSig, "unsigned daemon binary inside release archive must be rejected before swap")
+        let allowAfterReject = try JSONDecoder().decode(AllowedClientsFile.self, from: Data(contentsOf: allowlistURL))
+        check(allowAfterReject.cdhashes == [initialAppHash] && restartCount == 0, "live allowlist and daemon untouched on signature failure")
+        let supportEntriesAfterReject = try fm.contentsOfDirectory(atPath: supportDir.path)
+        check(!supportEntriesAfterReject.contains(where: { $0.hasPrefix(".upgrade.") }), "staging directory cleaned up after rejection")
+
+        // 3. Symlink planted at destination target (e.g. ~/.local/bin/mac-discharge -> canary) rejected without clobbering canary
+        let canaryFile = sandbox.appendingPathComponent("canary.txt")
+        try Data("SAFE".utf8).write(to: canaryFile)
+        let savedCLIBackup = sandbox.appendingPathComponent("cli-backup")
+        try fm.moveItem(at: userBinDir.appendingPathComponent("mac-discharge"), to: savedCLIBackup)
+        try fm.createSymbolicLink(atPath: userBinDir.appendingPathComponent("mac-discharge").path, withDestinationPath: canaryFile.path)
+
+        let tValid = MockReleaseTransport()
+        tValid.fetchHandler = { _, _, _ in (makeReleaseJSON(tag: "v2.5.0"), 200) }
+        tValid.downloadHandler = { _, dst, _ in
+            countLock.lock()
+            downloadCount += 1
+            countLock.unlock()
+            Thread.sleep(forTimeInterval: 0.06)
+            try fm.copyItem(at: validFixture.tarURL, to: dst)
+            return 200
+        }
+        activeMockTransport = tValid
+        let symUpdater = DaemonSelfUpdater(environment: makeEnv())
+        var rejectedDestSymlink = false
+        do {
+            _ = try symUpdater.applyUpgrade(noLaunch: false)
+        } catch ReleaseUpdaterError.upgradeFailed {
+            rejectedDestSymlink = true
+        }
+        check(rejectedDestSymlink, "symlink at ~/.local/bin/mac-discharge must be rejected")
+        let canaryContents = try String(contentsOf: canaryFile, encoding: .utf8)
+        check(canaryContents == "SAFE", "canary file pointed to by symlink was NOT modified")
+
+        // Restore real binary at ~/.local/bin/mac-discharge
+        try fm.removeItem(at: userBinDir.appendingPathComponent("mac-discharge"))
+        try fm.moveItem(at: savedCLIBackup, to: userBinDir.appendingPathComponent("mac-discharge"))
+        downloadCount = 0
+
+        // 4. Full concurrent applyUpgrade (4 simultaneous threads) -> serialized, downloads & installs ONCE, preserves active discharge handoff!
+        let liveUpdater = DaemonSelfUpdater(environment: makeEnv())
+        let group = DispatchGroup()
+        let resultsLock = NSLock()
+        var outcomes: [Result<DaemonUpgradeOutcome, Error>] = []
+        for _ in 0..<4 {
+            group.enter()
+            DispatchQueue.global().async {
+                let r = Result { try liveUpdater.applyUpgrade(noLaunch: true) }
+                resultsLock.lock()
+                outcomes.append(r)
+                resultsLock.unlock()
+                group.leave()
+            }
+        }
+        let finishedInTime = (group.wait(timeout: .now() + 15.0) == .success)
+        if !finishedInTime {
+            group.wait()
+        }
+        check(finishedInTime, "concurrent applyUpgrade calls completed")
+        resultsLock.lock()
+        let collectedOutcomes = outcomes
+        resultsLock.unlock()
+        check(collectedOutcomes.count == 4, "all 4 concurrent callers returned")
+        for r in collectedOutcomes {
+            switch r {
+            case .success(.upgraded(let cur, let rel)):
+                check(cur == "v2.4.0" && rel.tagName == "v2.5.0", "concurrent caller received upgraded v2.5.0 metadata")
+            default:
+                check(false, "expected all concurrent callers to succeed with .upgraded")
+            }
+        }
+        check(downloadCount == 1 && restartCount == 1 && lastRestartNoLaunch == true, "concurrent upgrades downloaded once and scheduled restart once")
+
+        // Verify installed code signatures, POSIX modes, CDHash allowlist update, and zero leftover .upgrade.* dirs
+        try DaemonSelfUpdater.verifyCodeSignature(path: userAppsDir.appendingPathComponent("MacDischarge.app").path, deep: true)
+        try DaemonSelfUpdater.verifyCodeSignature(path: userBinDir.appendingPathComponent("mac-discharge").path, deep: false)
+        try DaemonSelfUpdater.verifyCodeSignature(path: installedDaemonURL.path, deep: false)
+
+        let installedAppHash = try DaemonSelfUpdater.extractVerifiedSHA256CDHash(
+            binaryPath: userAppsDir.appendingPathComponent("MacDischarge.app/Contents/MacOS/MacDischarge").path
+        )
+        let installedCLIHash = try DaemonSelfUpdater.extractVerifiedSHA256CDHash(
+            binaryPath: userBinDir.appendingPathComponent("mac-discharge").path
+        )
+        check(installedAppHash == validFixture.appHash && installedCLIHash == validFixture.cliHash, "installed binaries match staged SHA-256 CDHashes")
+
+        let authorizerAfter = CDHashPeerAuthorizer(allowlistPath: allowlistURL.path, requireRootOwnedFile: false)
+        check(
+            authorizerAfter.authorize(
+                peer: PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: installedAppHash),
+                command: "apply_upgrade"
+            ) == nil,
+            "newly installed MacDischarge.app CDHash is immediately authorized"
+        )
+        check(
+            authorizerAfter.authorize(
+                peer: PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: installedCLIHash),
+                command: "toggle"
+            ) == nil,
+            "newly installed mac-discharge CLI CDHash is immediately authorized"
+        )
+        check(
+            authorizerAfter.authorize(
+                peer: PeerIdentity(uid: 501, isRoot: false, isConsoleUser: true, cdhash: initialAppHash),
+                command: "toggle"
+            )?.errorCode == IPCErrorCode.unauthorizedClientBinary,
+            "replaced v2.4.0 CDHash is revoked from allowlist"
+        )
+
+        let finalSupportEntries = try fm.contentsOfDirectory(atPath: supportDir.path)
+        check(!finalSupportEntries.contains(where: { $0.hasPrefix(".upgrade.") }), "zero leftover .upgrade.* dirs after successful upgrade")
+
+        // Verify seamless state handoff across daemon shutdown -> launchd KeepAlive respawn
+        let writesBeforeShutdown = hw.writeHistory.count
+        ctrl.shutdown()
+        check(
+            hw.telemetry.adapterBlocked && sb.sleepDisabled && hw.writeHistory.count == writesBeforeShutdown,
+            "prepareForUpgrade handoff keeps AC blocked and SleepGuard held across daemon exit"
+        )
+
+        let respawnedCtrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: sleepSnap),
+            configStore: cfgStore,
+            handoffStore: handoffStore,
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        respawnedCtrl.startup()
+        let stRespawned = respawnedCtrl.status()
+        check(
+            stRespawned.controlMode == .managed && stRespawned.cyclePhase == .discharging && hw.telemetry.adapterBlocked,
+            "respawned v2.5.0 daemon seamlessly resumes active managed discharge without power blip"
+        )
+    }
 }
 
 #if canImport(XCTest)
@@ -1921,6 +2451,8 @@ final class WatchdogTests: XCTestCase {
     func testCrossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     func testManualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
     func testFileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
+    func testApplyUpgradeAuthorizationWireAndFallbackDetection() throws { try WatchdogTestCases.applyUpgradeAuthorizationWireAndFallbackDetection() }
+    func testDaemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1951,6 +2483,8 @@ struct WatchdogTests {
     @Test func crossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
     @Test func manualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
     @Test func fileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
+    @Test func applyUpgradeAuthorizationWireAndFallbackDetection() throws { try WatchdogTestCases.applyUpgradeAuthorizationWireAndFallbackDetection() }
+    @Test func daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

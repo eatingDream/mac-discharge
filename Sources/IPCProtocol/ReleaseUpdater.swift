@@ -11,7 +11,10 @@ public enum ReleaseConstants {
     ]
     public static let maxMetadataBytes: Int = 1 * 1024 * 1024
     public static let maxArchiveBytes: Int = 50 * 1024 * 1024
-    public static let autoCheckThrottleSeconds: TimeInterval = 12 * 60 * 60
+    public static let maxExtractedBytes: Int64 = 150 * 1024 * 1024
+    public static let autoCheckThrottleSeconds: TimeInterval = 6 * 60 * 60
+    public static let backgroundAutoCheckIntervalSeconds: TimeInterval = 6 * 60 * 60
+    public static let initialAutoCheckDelaySeconds: TimeInterval = 30
 }
 
 public struct ReleaseVersion: Comparable, Equatable, Codable, CustomStringConvertible {
@@ -554,13 +557,25 @@ public enum ReleaseUpdater {
             throw ReleaseUpdaterError.unsafeArchive("archive entry count mismatch")
         }
 
+        var totalExtractedBytes: Int64 = 0
         for line in tvLines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let modeField = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).first,
-                  let typeChar = modeField.first,
+            let fields = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard fields.count >= 5,
+                  let typeChar = fields[0].first,
                   (typeChar == "-" || typeChar == "d") else {
                 throw ReleaseUpdaterError.unsafeArchive("unsupported tar entry type (symlinks, hardlinks, and special files are blocked)")
             }
+            guard let entryBytes = Int64(fields[4]), entryBytes >= 0 else {
+                throw ReleaseUpdaterError.unsafeArchive("invalid uncompressed entry size in tar listing")
+            }
+            let (nextTotal, overflow) = totalExtractedBytes.addingReportingOverflow(entryBytes)
+            guard !overflow, nextTotal <= ReleaseConstants.maxExtractedBytes else {
+                throw ReleaseUpdaterError.unsafeArchive(
+                    "uncompressed archive contents exceed \(ReleaseConstants.maxExtractedBytes) bytes limit"
+                )
+            }
+            totalExtractedBytes = nextTotal
         }
 
         var normalizedEntries = Set<String>()
@@ -729,6 +744,43 @@ public enum ReleaseUpdater {
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
             throw ReleaseUpdaterError.upgradeFailed("sudo exited with status \(proc.terminationStatus)")
+        }
+    }
+
+    public static func shouldFallbackToPrivilegedUpgrade(response: IPCResponse) -> Bool {
+        guard !response.ok else { return false }
+        if response.errorCode == IPCErrorCode.unknownCommand {
+            return true
+        }
+        if response.errorCode == nil, let rawErr = response.error?.lowercased() {
+            return rawErr.contains("unsupported") || rawErr.contains("unknown command")
+        }
+        return false
+    }
+
+    public static func shouldFallbackToPrivilegedUpgrade(error: Error) -> Bool {
+        if case IPCError.daemonUnavailable = error {
+            return true
+        }
+        return false
+    }
+
+    public static func ipcErrorCode(for error: ReleaseUpdaterError) -> String {
+        switch error {
+        case .rateLimited:
+            return IPCErrorCode.upgradeRateLimited
+        case .untrustedRemoteURL:
+            return IPCErrorCode.upgradeUntrustedURL
+        case .transportFailed, .httpError:
+            return IPCErrorCode.upgradeNetworkFailed
+        case .assetTooLarge:
+            return IPCErrorCode.upgradeAssetTooLarge
+        case .invalidResponse, .missingAssets:
+            return IPCErrorCode.upgradeInvalidRelease
+        case .unsafeArchive:
+            return IPCErrorCode.upgradeUnsafeArchive
+        case .privilegeCanceled, .upgradeFailed:
+            return IPCErrorCode.upgradeFailed
         }
     }
 

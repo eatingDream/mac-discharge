@@ -5,9 +5,12 @@
 #include <IOKit/IOMessage.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <mach/message.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +18,8 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define KERNEL_INDEX_SMC 2
@@ -1761,4 +1766,117 @@ void smc_stop_wake_listener(void) {
     g_wake_state.power_source_cb = NULL;
     g_wake_state.ctx = NULL;
     pthread_mutex_unlock(&g_wake_state.mu);
+}
+
+int smc_install_user_artifacts(
+    uid_t uid,
+    gid_t gid,
+    const char *app_src,
+    const char *cli_src,
+    const char *home_dir
+) {
+    if (!app_src || !cli_src || !home_dir ||
+        app_src[0] != '/' || cli_src[0] != '/' || home_dir[0] != '/') {
+        return -1;
+    }
+    bool drop_privs = (geteuid() == 0);
+    if (drop_privs && uid < 500) {
+        return -1;
+    }
+
+    static const char *kScript =
+        "set -eu\n"
+        "APP_SRC=\"$1\"; CLI_SRC=\"$2\"; HOME_DIR=\"$3\"\n"
+        "for p in \"$HOME_DIR\" \"$HOME_DIR/Applications\" \"$HOME_DIR/.local\" \"$HOME_DIR/.local/bin\" "
+        "\"$HOME_DIR/Applications/MacDischarge.app\" \"$HOME_DIR/.local/bin/mac-discharge\"; do\n"
+        "  [ ! -L \"$p\" ] || exit 2\n"
+        "done\n"
+        "[ ! -e \"$HOME_DIR/Applications/MacDischarge.app\" ] || [ -d \"$HOME_DIR/Applications/MacDischarge.app\" ] || exit 2\n"
+        "[ ! -e \"$HOME_DIR/.local/bin/mac-discharge\" ] || [ -f \"$HOME_DIR/.local/bin/mac-discharge\" ] || exit 2\n"
+        "mkdir -p \"$HOME_DIR/Applications\" \"$HOME_DIR/.local/bin\"\n"
+        "[ ! -L \"$HOME_DIR/Applications\" ] && [ ! -L \"$HOME_DIR/.local/bin\" ] || exit 2\n"
+        "APP_TMP=\"$HOME_DIR/Applications/.MacDischarge.app.tmp.$$\"\n"
+        "APP_BAK=\"$HOME_DIR/Applications/.MacDischarge.app.bak.$$\"\n"
+        "CLI_TMP=\"$HOME_DIR/.local/bin/.mac-discharge.tmp.$$\"\n"
+        "rm -rf \"$APP_TMP\" \"$APP_BAK\" \"$CLI_TMP\"\n"
+        "cp -RP \"$APP_SRC\" \"$APP_TMP\"\n"
+        "cp -p \"$CLI_SRC\" \"$CLI_TMP\"\n"
+        "chmod 0755 \"$CLI_TMP\"\n"
+        "if [ -d \"$HOME_DIR/Applications/MacDischarge.app\" ]; then\n"
+        "  mv \"$HOME_DIR/Applications/MacDischarge.app\" \"$APP_BAK\"\n"
+        "fi\n"
+        "if ! mv \"$APP_TMP\" \"$HOME_DIR/Applications/MacDischarge.app\"; then\n"
+        "  [ -d \"$APP_BAK\" ] && mv \"$APP_BAK\" \"$HOME_DIR/Applications/MacDischarge.app\" || true\n"
+        "  rm -rf \"$APP_TMP\" \"$CLI_TMP\"\n"
+        "  exit 1\n"
+        "fi\n"
+        "if ! mv -f \"$CLI_TMP\" \"$HOME_DIR/.local/bin/mac-discharge\"; then\n"
+        "  rm -rf \"$HOME_DIR/Applications/MacDischarge.app\" \"$CLI_TMP\"\n"
+        "  [ -d \"$APP_BAK\" ] && mv \"$APP_BAK\" \"$HOME_DIR/Applications/MacDischarge.app\" || true\n"
+        "  exit 1\n"
+        "fi\n"
+        "rm -rf \"$APP_BAK\"\n";
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        if (drop_privs) {
+            gid_t groups[1] = { gid };
+            if (setgroups(1, groups) != 0) _exit(126);
+            if (setgid(gid) != 0) _exit(126);
+            if (setuid(uid) != 0) _exit(126);
+            if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid) {
+                _exit(126);
+            }
+        }
+        (void)chdir("/");
+        char *const argv[] = {
+            "/bin/sh",
+            "-c",
+            (char *)kScript,
+            "sh",
+            (char *)app_src,
+            (char *)cli_src,
+            (char *)home_dir,
+            NULL
+        };
+        char *const envp[] = {
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            NULL
+        };
+        execve("/bin/sh", argv, envp);
+        _exit(127);
+    }
+
+    int status = 0;
+    struct timespec sleep_req = { 0, 100000000L }; // 100ms
+    for (int i = 0; i < 300; i++) {
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) {
+            if (WIFEXITED(status)) {
+                return WEXITSTATUS(status);
+            }
+            return 128;
+        }
+        if (w < 0 && errno != EINTR) {
+            return -1;
+        }
+        nanosleep(&sleep_req, NULL);
+    }
+
+    (void)kill(-pid, SIGKILL);
+    (void)waitpid(pid, &status, 0);
+    return 124;
 }

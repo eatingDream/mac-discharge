@@ -10,7 +10,7 @@ struct SettingsView: View {
     private var theme: ThemePalette { prefs.palette }
 
     var body: some View {
-        VStack(spacing: 6.5) {
+        VStack(spacing: 5.5) {
             chargeThresholdsCard
             batteryHealthCard
             behaviorTogglesCard
@@ -444,7 +444,7 @@ struct SettingsView: View {
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .padding(.horizontal, 10)
-        .frame(height: 33)
+        .frame(height: 31.5)
     }
 
     private func settingRow(
@@ -501,7 +501,7 @@ struct SettingsView: View {
                 }
                 .padding(.leading, 10)
                 .padding(.trailing, 4)
-                .frame(height: 33)
+                .frame(height: 31.5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -519,12 +519,14 @@ struct SettingsView: View {
 
         switch vm.updateState {
         case .idle:
-            subtitle = prefs.t("按需检查 GitHub Releases", "Checks GitHub Releases on demand")
+            subtitle = prefs.autoUpdateEnabled
+                ? prefs.t("自动检查并更新", "Auto-checked")
+                : prefs.t("按需检查更新", "On demand")
             subtitleColor = theme.muted
             isCheckingOrInstalling = false
             upgradeInfo = nil
         case .checking:
-            subtitle = prefs.t("正在检查 GitHub Releases…", "Checking GitHub Releases…")
+            subtitle = prefs.t("正在检查更新…", "Checking…")
             subtitleColor = theme.muted
             isCheckingOrInstalling = true
             upgradeInfo = nil
@@ -534,13 +536,13 @@ struct SettingsView: View {
             isCheckingOrInstalling = false
             upgradeInfo = nil
         case .noPublishedRelease:
-            subtitle = prefs.t("暂未发布公开版本", "No public release yet")
+            subtitle = prefs.t("暂未发布公开版本", "No public release")
             subtitleColor = theme.muted
             isCheckingOrInstalling = false
             upgradeInfo = nil
         case .updateAvailable(let info):
             subtitle = prefs.t(
-                "发现新版本 \(info.tagName)",
+                "可升级至 \(info.tagName)",
                 "\(info.tagName) available"
             )
             subtitleColor = theme.accent
@@ -558,71 +560,91 @@ struct SettingsView: View {
             upgradeInfo = nil
         }
 
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(prefs.t("软件更新", "Software Update"))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(theme.fg)
-                        .lineLimit(1)
+        let buttonBusyTitle: String = {
+            if case .installing = vm.updateState {
+                return prefs.t("升级中…", "Upgrading…")
+            }
+            return prefs.t("检查中…", "Checking…")
+        }()
 
-                    Text("v\(BuildVersion.version)")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundColor(theme.muted)
-                }
+        return VStack(spacing: 0) {
+            settingRow(
+                id: "set-auto-update",
+                title: prefs.t("自动更新", "Auto Update"),
+                hint: prefs.t(
+                    "开启后在后台定期检查 GitHub Releases，发现新版后通过已授权守护进程静默校验归档与代码签名、完成原子升级并自动重启（无需重复输入管理员密码）",
+                    "Periodically checks GitHub Releases in the background and installs signature-verified updates via the authorized daemon without password prompts"
+                ),
+                isOn: prefs.autoUpdateEnabled,
+                disabled: false
+            ) { next in
+                prefs.autoUpdateEnabled = next
+            }
+
+            Rectangle().fill(theme.line2).frame(height: 1).padding(.horizontal, 10)
+
+            HStack(spacing: 6) {
+                Text("v\(BuildVersion.version)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(theme.fg2)
+                    .lineLimit(1)
+
+                Text("·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(theme.faint)
 
                 Text(subtitle)
                     .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                     .foregroundColor(subtitleColor)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
-            if let info = upgradeInfo, case .updateAvailable = vm.updateState {
-                SurfaceButton(
-                    id: "set-upgrade-install",
-                    ui: ui,
-                    cornerRadius: 5.5,
-                    normalFill: theme.accentSoft,
-                    hoverFill: theme.accentSoft.opacity(0.82),
-                    border: theme.accent.opacity(0.45),
-                    hoverBorder: theme.accent.opacity(0.75),
-                    disabled: isCheckingOrInstalling,
-                    action: { vm.installAvailableUpdate() }
-                ) {
-                    Text(prefs.t("立即升级…", "Upgrade…"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(theme.accent)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                }
-                .help(prefs.t("校验归档安全后安装 \(info.tagName)", "Verify tar safety before installing \(info.tagName)"))
-            } else {
-                SurfaceButton(
-                    id: "set-upgrade-check",
-                    ui: ui,
-                    cornerRadius: 5.5,
-                    normalFill: theme.pill,
-                    hoverFill: theme.pillHover,
-                    border: theme.subtleBorder,
-                    hoverBorder: theme.subtleHoverBorder,
-                    disabled: isCheckingOrInstalling,
-                    action: { vm.checkForUpdates(userInitiated: true) }
-                ) {
-                    Text(isCheckingOrInstalling
-                        ? prefs.t("检查中…", "Checking…")
-                        : prefs.t("检查更新", "Check"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(theme.fg2)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
+                if let info = upgradeInfo, case .updateAvailable = vm.updateState {
+                    SurfaceButton(
+                        id: "set-upgrade-install",
+                        ui: ui,
+                        cornerRadius: 5.5,
+                        normalFill: theme.accentSoft,
+                        hoverFill: theme.accentSoft.opacity(0.82),
+                        border: theme.accent.opacity(0.45),
+                        hoverBorder: theme.accent.opacity(0.75),
+                        disabled: isCheckingOrInstalling,
+                        action: { vm.installAvailableUpdate() }
+                    ) {
+                        Text(prefs.t("立即升级", "Upgrade"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(theme.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 21)
+                    }
+                    .help(prefs.t("校验签名与归档安全后安装 \(info.tagName)", "Verify signature and archive safety before installing \(info.tagName)"))
+                } else {
+                    SurfaceButton(
+                        id: "set-upgrade-check",
+                        ui: ui,
+                        cornerRadius: 5.5,
+                        normalFill: theme.pill,
+                        hoverFill: theme.pillHover,
+                        border: theme.subtleBorder,
+                        hoverBorder: theme.subtleHoverBorder,
+                        disabled: isCheckingOrInstalling,
+                        action: { vm.checkForUpdates(userInitiated: true) }
+                    ) {
+                        Text(isCheckingOrInstalling
+                            ? buttonBusyTitle
+                            : prefs.t("检查更新", "Check"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(theme.fg2)
+                            .padding(.horizontal, 8)
+                            .frame(height: 21)
+                    }
                 }
             }
+            .padding(.horizontal, 10)
+            .frame(height: 31.5)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
         .background(theme.card)
         .overlay(cardShape.stroke(theme.line, lineWidth: 1))
         .clipShape(cardShape)

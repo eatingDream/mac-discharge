@@ -257,6 +257,7 @@ enum HighImpactAction: String, CaseIterable, Equatable {
 final class AppPreferences: ObservableObject {
     private static let appearanceKey = "com.macdischarge.appearance"
     private static let languageKey = "com.macdischarge.language"
+    private static let autoUpdateKey = "com.macdischarge.autoUpdateEnabled"
     private static let dismissedConfirmsKey = "md.dismissedConfirms"
 
     @Published var appearance: AppAppearance {
@@ -275,11 +276,20 @@ final class AppPreferences: ObservableObject {
         }
     }
 
+    @Published var autoUpdateEnabled: Bool {
+        didSet {
+            guard autoUpdateEnabled != oldValue else { return }
+            UserDefaults.standard.set(autoUpdateEnabled, forKey: Self.autoUpdateKey)
+            onAutoUpdateChanged?(autoUpdateEnabled)
+        }
+    }
+
     @Published var systemIsDark: Bool
     @Published private(set) var dismissedConfirms: Set<String>
 
     var onAppearanceChanged: ((AppAppearance) -> Void)?
     var onLanguageChanged: ((AppLanguage) -> Void)?
+    var onAutoUpdateChanged: ((Bool) -> Void)?
 
     private var appearanceKVO: NSKeyValueObservation?
     private var themeNotificationObserver: NSObjectProtocol?
@@ -322,9 +332,11 @@ final class AppPreferences: ObservableObject {
             .flatMap(AppAppearance.init(rawValue:)) ?? .system
         let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
             .flatMap(AppLanguage.init(rawValue:)) ?? .system
+        let savedAutoUpdate = (UserDefaults.standard.object(forKey: Self.autoUpdateKey) as? Bool) ?? true
         let savedDismissed = UserDefaults.standard.stringArray(forKey: Self.dismissedConfirmsKey) ?? []
         self.appearance = savedApp
         self.language = savedLang
+        self.autoUpdateEnabled = savedAutoUpdate
         self.systemIsDark = Self.detectSystemIsDark()
         self.dismissedConfirms = Set(savedDismissed)
 
