@@ -263,8 +263,8 @@ struct SettingsView: View {
             upgradeInfo = nil
         case .updateAvailable(let info):
             subtitle = prefs.t(
-                "发现 \(info.tagName) · sha256:\(info.expectedSHA256.prefix(8))",
-                "\(info.tagName) available · sha256:\(info.expectedSHA256.prefix(8))"
+                "发现新版本 \(info.tagName)",
+                "\(info.tagName) available"
             )
             subtitleColor = theme.accent
             isCheckingOrInstalling = false
@@ -321,7 +321,7 @@ struct SettingsView: View {
                         .padding(.horizontal, 9)
                         .frame(height: 24)
                 }
-                .help(prefs.t("校验 SHA-256 与归档安全后安装 \(info.tagName)", "Verify SHA-256 & tar safety before installing \(info.tagName)"))
+                .help(prefs.t("校验归档安全后安装 \(info.tagName)", "Verify tar safety before installing \(info.tagName)"))
             } else {
                 SurfaceButton(
                     id: "set-upgrade-check",

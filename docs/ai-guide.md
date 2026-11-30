@@ -17,7 +17,7 @@ Global option: `--lang <auto|zh|en>` (or `MACDISCHARGE_LANG` env var). Exit code
 | `full-charge` | `[--json]` | Switch to `normal` mode with ceiling temporarily paused (preserves saved `normalMaxBatteryPercent`) |
 | `toggle` | `[--json]` | Atomically toggle between `managed` and `normal` |
 | `config` | `[--min 10-80] [--max 30-100] [--normal-max 50-100] [--clamshell-keep-awake <on\|off>] [--json]` | Update persisted bounds (`max - min >= 20`, `normal-max` `50..100`) |
-| `upgrade` | `[--check] [--yes] [--json]` | Check GitHub Releases (`eatingDream/mac-discharge`) or verify SHA-256 + tar safety and upgrade via `sudo` (anti-downgrade, zero background polling) |
+| `upgrade` | `[--check] [--yes] [--json]` | Check GitHub Releases (`eatingDream/mac-discharge`) or validate tar safety and upgrade via `sudo` (anti-downgrade, zero background polling) |
 | `version` | *(none)* | Print CLI version, IPC API version, and live daemon handshake info |
 
 ## `PowerStatus` JSON Schema (`mac-discharge status --json`)

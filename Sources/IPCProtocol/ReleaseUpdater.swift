@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public enum ReleaseConstants {
@@ -11,7 +10,6 @@ public enum ReleaseConstants {
         "release-assets.githubusercontent.com"
     ]
     public static let maxMetadataBytes: Int = 1 * 1024 * 1024
-    public static let maxChecksumBytes: Int = 4 * 1024
     public static let maxArchiveBytes: Int = 50 * 1024 * 1024
     public static let autoCheckThrottleSeconds: TimeInterval = 12 * 60 * 60
 }
@@ -72,9 +70,6 @@ public struct ReleaseInfo: Equatable, Codable {
     public let archiveName: String
     public let archiveURL: URL
     public let archiveSizeBytes: Int?
-    public let checksumName: String
-    public let checksumURL: URL
-    public let expectedSHA256: String
     public let publishedAtISO: String?
 
     public init(
@@ -84,9 +79,6 @@ public struct ReleaseInfo: Equatable, Codable {
         archiveName: String,
         archiveURL: URL,
         archiveSizeBytes: Int?,
-        checksumName: String,
-        checksumURL: URL,
-        expectedSHA256: String,
         publishedAtISO: String?
     ) {
         self.tagName = tagName
@@ -95,9 +87,6 @@ public struct ReleaseInfo: Equatable, Codable {
         self.archiveName = archiveName
         self.archiveURL = archiveURL
         self.archiveSizeBytes = archiveSizeBytes
-        self.checksumName = checksumName
-        self.checksumURL = checksumURL
-        self.expectedSHA256 = expectedSHA256
         self.publishedAtISO = publishedAtISO
     }
 }
@@ -111,13 +100,11 @@ public enum ReleaseCheckResult: Equatable {
 public struct StagedRelease: Equatable {
     public let stagingDirURL: URL
     public let archiveURL: URL
-    public let expectedSHA256: String
     public let release: ReleaseInfo
 
-    public init(stagingDirURL: URL, archiveURL: URL, expectedSHA256: String, release: ReleaseInfo) {
+    public init(stagingDirURL: URL, archiveURL: URL, release: ReleaseInfo) {
         self.stagingDirURL = stagingDirURL
         self.archiveURL = archiveURL
-        self.expectedSHA256 = expectedSHA256
         self.release = release
     }
 
@@ -134,7 +121,6 @@ public enum ReleaseUpdaterError: Error, Equatable {
     case invalidResponse(String)
     case missingAssets(tag: String)
     case assetTooLarge(name: String, sizeBytes: Int, maxBytes: Int)
-    case checksumMismatch(expected: String, actual: String)
     case unsafeArchive(String)
     case privilegeCanceled
     case upgradeFailed(String)
@@ -163,16 +149,12 @@ public enum ReleaseUpdaterError: Error, Equatable {
                 : "Invalid GitHub Release metadata: \(detail)"
         case .missingAssets(let tag):
             return lang == .zh
-                ? "版本 \(tag) 缺少 arm64 安装包或 SHA-256 校验文件"
-                : "Release \(tag) is missing required arm64 archive or SHA-256 checksum assets."
+                ? "版本 \(tag) 缺少 arm64 安装包"
+                : "Release \(tag) is missing required arm64 archive asset."
         case .assetTooLarge(let name, let sizeBytes, let maxBytes):
             return lang == .zh
                 ? "发布文件 \(name) 体积超限（\(sizeBytes) > \(maxBytes) 字节）"
                 : "Release asset '\(name)' exceeds size limit (\(sizeBytes) > \(maxBytes) bytes)."
-        case .checksumMismatch(let expected, let actual):
-            return lang == .zh
-                ? "安装包 SHA-256 校验失败（期望 \(expected.prefix(12))，实际 \(actual.prefix(12))）"
-                : "Archive SHA-256 mismatch (expected \(expected.prefix(12)), got \(actual.prefix(12)))."
         case .unsafeArchive(let detail):
             return lang == .zh
                 ? "安装包安全检查未通过：\(detail)"
@@ -420,49 +402,6 @@ public enum ReleaseUpdater {
         }
     }
 
-    public static func parseSHA256Checksum(_ text: String, expectedArchiveName: String? = nil) -> String? {
-        let lines = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard lines.count == 1, let line = lines.first else {
-            return nil
-        }
-        let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-        guard let rawHex = parts.first else { return nil }
-        let hex = rawHex.lowercased()
-        guard hex.count == 64,
-              hex.unicodeScalars.allSatisfy({
-                  ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
-              }) else {
-            return nil
-        }
-        if parts.count >= 2, let expectedName = expectedArchiveName {
-            let fileToken = String(parts[1])
-            let normalized = fileToken.hasPrefix("./") ? String(fileToken.dropFirst(2)) : fileToken
-            let base = (normalized as NSString).lastPathComponent
-            guard normalized == expectedName || base == expectedName else {
-                return nil
-            }
-        }
-        return hex
-    }
-
-    public static func sha256Hex(ofFileAt url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 65536) ?? Data()
-            if chunk.isEmpty {
-                break
-            }
-            hasher.update(data: chunk)
-        }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
     public static func checkForUpdate(
         currentVersionString: String = BuildVersion.version,
         transport: ReleaseTransport = URLSessionReleaseTransport()
@@ -511,10 +450,8 @@ public enum ReleaseUpdater {
         }
 
         let expectedArchiveName = "mac-discharge-\(remoteSemVer.tagName)-macos-arm64.tar.gz"
-        let expectedChecksumName = "\(expectedArchiveName).sha256"
 
-        guard let archiveAsset = payload.assets.first(where: { $0.name == expectedArchiveName }),
-              let checksumAsset = payload.assets.first(where: { $0.name == expectedChecksumName }) else {
+        guard let archiveAsset = payload.assets.first(where: { $0.name == expectedArchiveName }) else {
             throw ReleaseUpdaterError.missingAssets(tag: remoteSemVer.tagName)
         }
 
@@ -525,22 +462,11 @@ public enum ReleaseUpdater {
                 maxBytes: ReleaseConstants.maxArchiveBytes
             )
         }
-        if let checksumSize = checksumAsset.size, checksumSize > ReleaseConstants.maxChecksumBytes {
-            throw ReleaseUpdaterError.assetTooLarge(
-                name: expectedChecksumName,
-                sizeBytes: checksumSize,
-                maxBytes: ReleaseConstants.maxChecksumBytes
-            )
-        }
 
         guard let archiveURL = URL(string: archiveAsset.browserDownloadURL) else {
             throw ReleaseUpdaterError.untrustedRemoteURL(archiveAsset.browserDownloadURL)
         }
-        guard let checksumURL = URL(string: checksumAsset.browserDownloadURL) else {
-            throw ReleaseUpdaterError.untrustedRemoteURL(checksumAsset.browserDownloadURL)
-        }
         try validateRemoteURL(archiveURL)
-        try validateRemoteURL(checksumURL)
 
         let htmlURL: URL
         if let rawHTML = payload.htmlURL, let parsedHTML = URL(string: rawHTML) {
@@ -550,22 +476,6 @@ public enum ReleaseUpdater {
             htmlURL = URL(string: "https://github.com/\(ReleaseConstants.canonicalRepo)/releases/tag/\(remoteSemVer.tagName)")!
         }
 
-        let (shaData, shaStatus) = try transport.fetchData(
-            from: checksumURL,
-            headers: ["User-Agent": "MacDischarge/\(currentSemVer.bareString)"],
-            maxBytes: ReleaseConstants.maxChecksumBytes
-        )
-        if shaStatus == 403 || shaStatus == 429 {
-            throw ReleaseUpdaterError.rateLimited(statusCode: shaStatus)
-        }
-        guard (200...299).contains(shaStatus) else {
-            throw ReleaseUpdaterError.httpError(statusCode: shaStatus)
-        }
-        guard let shaText = String(data: shaData, encoding: .utf8),
-              let expectedSHA = parseSHA256Checksum(shaText, expectedArchiveName: expectedArchiveName) else {
-            throw ReleaseUpdaterError.invalidResponse("malformed .sha256 checksum asset")
-        }
-
         let info = ReleaseInfo(
             tagName: remoteSemVer.tagName,
             version: remoteSemVer,
@@ -573,9 +483,6 @@ public enum ReleaseUpdater {
             archiveName: expectedArchiveName,
             archiveURL: archiveURL,
             archiveSizeBytes: archiveAsset.size,
-            checksumName: expectedChecksumName,
-            checksumURL: checksumURL,
-            expectedSHA256: expectedSHA,
             publishedAtISO: payload.publishedAt
         )
         return .updateAvailable(info)
@@ -611,15 +518,10 @@ public enum ReleaseUpdater {
                 to: archiveURL,
                 maxBytes: ReleaseConstants.maxArchiveBytes
             )
-            let actualSHA = try sha256Hex(ofFileAt: archiveURL)
-            guard actualSHA == info.expectedSHA256.lowercased() else {
-                throw ReleaseUpdaterError.checksumMismatch(expected: info.expectedSHA256, actual: actualSHA)
-            }
             try validateArchiveSafety(at: archiveURL)
             return StagedRelease(
                 stagingDirURL: stagingDir,
                 archiveURL: archiveURL,
-                expectedSHA256: actualSHA,
                 release: info
             )
         } catch {
@@ -722,9 +624,7 @@ public enum ReleaseUpdater {
         set -euo pipefail
         trap '' HUP PIPE
         TAR_PATH="$1"
-        EXPECTED_SHA="$2"
-        NO_LAUNCH="${3:-0}"
-        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "Error: invalid SHA-256 format" >&2; exit 1; }
+        NO_LAUNCH="${2:-0}"
         [[ -f "$TAR_PATH" && ! -L "$TAR_PATH" ]] || { echo "Error: staged archive missing or symlink" >&2; exit 1; }
         SUPPORT_DIR="/Library/Application Support/MacDischarge"
         [[ ! -L "$SUPPORT_DIR" ]] || { echo "Error: invalid symlink $SUPPORT_DIR" >&2; exit 1; }
@@ -737,11 +637,6 @@ public enum ReleaseUpdater {
         trap 'rm -rf "$STAGE_ROOT"' EXIT
         cp -f -- "$TAR_PATH" "$STAGE_ROOT/release.tar.gz"
         chmod 0600 "$STAGE_ROOT/release.tar.gz"
-        ACTUAL_SHA="$(/usr/bin/shasum -a 256 "$STAGE_ROOT/release.tar.gz" | /usr/bin/awk '{print tolower($1)}')"
-        if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
-            echo "Error: SHA-256 verification failed in root staging" >&2
-            exit 1
-        fi
         /usr/bin/tar -tvzf "$STAGE_ROOT/release.tar.gz" | /usr/bin/awk 'NF == 0 { next } { t = substr($1, 1, 1); if (t != "-" && t != "d") exit 1 }'
         /usr/bin/tar -tzf "$STAGE_ROOT/release.tar.gz" | /usr/bin/awk 'BEGIN { n = 0 } /^\\// { exit 1 } /(^|\\/)\\.\\.(\\/|$)/ { exit 1 } { n++ } END { if (n == 0) exit 1 }'
         mkdir -p "$STAGE_ROOT/pkg"
@@ -764,7 +659,6 @@ public enum ReleaseUpdater {
             shellSingleQuote(rootScript),
             "--",
             shellSingleQuote(staged.archiveURL.path),
-            shellSingleQuote(staged.expectedSHA256),
             noLaunch ? "1" : "0"
         ].joined(separator: " ")
 
@@ -825,7 +719,6 @@ public enum ReleaseUpdater {
             rootScript,
             "--",
             staged.archiveURL.path,
-            staged.expectedSHA256,
             noLaunch ? "1" : "0"
         ]
         do {

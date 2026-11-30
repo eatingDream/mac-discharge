@@ -1312,44 +1312,35 @@ private enum WatchdogTestCases {
             check(resOlder == .upToDate(currentVersion: "v2.0.0", remoteVersion: tag), "\(tag) <= v2.0.0 must return .upToDate")
         }
 
-        // 5. Newer v2.1.0 with exact release.yml assets & sha256 file returns .updateAvailable
-        let fakeSha = String(repeating: "a", count: 64)
+        // 5. Newer v2.1.0 with exact release.yml archive asset returns .updateAvailable
         let tNew = MockReleaseTransport()
-        tNew.fetchHandler = { url, _, _ in
-            if url == ReleaseConstants.latestReleaseURL {
-                let json = """
+        tNew.fetchHandler = { _, _, _ in
+            let json = """
+            {
+              "tag_name": "v2.1.0",
+              "draft": false,
+              "prerelease": false,
+              "html_url": "https://github.com/eatingDream/mac-discharge/releases/tag/v2.1.0",
+              "assets": [
                 {
-                  "tag_name": "v2.1.0",
-                  "draft": false,
-                  "prerelease": false,
-                  "html_url": "https://github.com/eatingDream/mac-discharge/releases/tag/v2.1.0",
-                  "assets": [
-                    {
-                      "name": "mac-discharge-v2.1.0-macos-arm64.tar.gz",
-                      "browser_download_url": "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz",
-                      "size": 1024000
-                    },
-                    {
-                      "name": "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
-                      "browser_download_url": "https://objects.githubusercontent.com/github-production-release-asset/mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
-                      "size": 128
-                    }
-                  ]
+                  "name": "mac-discharge-v2.1.0-macos-arm64.tar.gz",
+                  "browser_download_url": "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz",
+                  "size": 1024000
                 }
-                """
-                return (Data(json.utf8), 200)
+              ]
             }
-            return (Data("\(fakeSha)  mac-discharge-v2.1.0-macos-arm64.tar.gz\n".utf8), 200)
+            """
+            return (Data(json.utf8), 200)
         }
         let res = try ReleaseUpdater.checkForUpdate(currentVersionString: "2.0.0", transport: tNew)
         if case .updateAvailable(let info) = res {
-            check(info.tagName == "v2.1.0" && info.expectedSHA256 == fakeSha, "v2.1.0 updateAvailable extracts exact assets and sha256")
+            check(info.tagName == "v2.1.0" && info.archiveName == "mac-discharge-v2.1.0-macos-arm64.tar.gz", "v2.1.0 updateAvailable extracts exact archive asset")
         } else {
             check(false, "expected .updateAvailable for v2.1.0")
         }
     }
 
-    static func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws {
+    static func releaseUpdaterHostPinningAndRedirect() throws {
         // 1. Direct URL pinning validation
         check((try? ReleaseUpdater.validateRemoteURL(URL(string: "https://api.github.com/repos/eatingDream/mac-discharge/releases/latest")!)) != nil, "api.github.com HTTPS allowed")
         check((try? ReleaseUpdater.validateRemoteURL(URL(string: "https://release-assets.githubusercontent.com/file.tar.gz")!)) != nil, "release-assets.githubusercontent.com HTTPS allowed")
@@ -1404,8 +1395,7 @@ private enum WatchdogTestCases {
               "draft": false,
               "prerelease": false,
               "assets": [
-                {"name": "mac-discharge-v2.1.0-macos-arm64.tar.gz", "browser_download_url": "https://evil.example.com/x.tar.gz"},
-                {"name": "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256", "browser_download_url": "https://github.com/x.sha256"}
+                {"name": "mac-discharge-v2.1.0-macos-arm64.tar.gz", "browser_download_url": "https://evil.example.com/x.tar.gz"}
               ]
             }
             """
@@ -1418,32 +1408,6 @@ private enum WatchdogTestCases {
             rejectedAssetURL = true
         }
         check(rejectedAssetURL, "untrusted asset browser_download_url rejected")
-
-        // 4. SHA-256 mismatch rejected in stageVerifiedRelease
-        let info = ReleaseInfo(
-            tagName: "v2.1.0",
-            version: ReleaseVersion(major: 2, minor: 1, patch: 0),
-            htmlURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/tag/v2.1.0")!,
-            archiveName: "mac-discharge-v2.1.0-macos-arm64.tar.gz",
-            archiveURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz")!,
-            archiveSizeBytes: 128,
-            checksumName: "mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256",
-            checksumURL: URL(string: "https://github.com/eatingDream/mac-discharge/releases/download/v2.1.0/mac-discharge-v2.1.0-macos-arm64.tar.gz.sha256")!,
-            expectedSHA256: String(repeating: "f", count: 64),
-            publishedAtISO: nil
-        )
-        let tMismatch = MockReleaseTransport()
-        tMismatch.downloadHandler = { _, dst, _ in
-            try Data("not-matching-tarball-content".utf8).write(to: dst)
-            return 200
-        }
-        var caughtMismatch = false
-        do {
-            _ = try ReleaseUpdater.stageVerifiedRelease(info, transport: tMismatch)
-        } catch ReleaseUpdaterError.checksumMismatch {
-            caughtMismatch = true
-        }
-        check(caughtMismatch, "SHA-256 mismatch must fail staging")
     }
 
     static func releaseUpdaterTarSafetyValidation() throws {
@@ -1842,7 +1806,7 @@ final class WatchdogTests: XCTestCase {
     func testNonBlockingStatusCacheAndAdaptivePollSchedule() throws { try WatchdogTestCases.nonBlockingStatusCacheAndAdaptivePollSchedule() }
     func testLocalizedErrorCodesZeroCJKInEnglish() throws { try WatchdogTestCases.localizedErrorCodesZeroCJKInEnglish() }
     func testReleaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
-    func testReleaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
+    func testReleaseUpdaterHostPinningAndRedirect() throws { try WatchdogTestCases.releaseUpdaterHostPinningAndRedirect() }
     func testReleaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     func testFourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
@@ -1871,7 +1835,7 @@ struct WatchdogTests {
     @Test func nonBlockingStatusCacheAndAdaptivePollSchedule() throws { try WatchdogTestCases.nonBlockingStatusCacheAndAdaptivePollSchedule() }
     @Test func localizedErrorCodesZeroCJKInEnglish() throws { try WatchdogTestCases.localizedErrorCodesZeroCJKInEnglish() }
     @Test func releaseUpdaterSemVerStatusCodesAndAntiDowngrade() throws { try WatchdogTestCases.releaseUpdaterSemVerStatusCodesAndAntiDowngrade() }
-    @Test func releaseUpdaterHostPinningRedirectAndChecksumMismatch() throws { try WatchdogTestCases.releaseUpdaterHostPinningRedirectAndChecksumMismatch() }
+    @Test func releaseUpdaterHostPinningAndRedirect() throws { try WatchdogTestCases.releaseUpdaterHostPinningAndRedirect() }
     @Test func releaseUpdaterTarSafetyValidation() throws { try WatchdogTestCases.releaseUpdaterTarSafetyValidation() }
     @Test func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }

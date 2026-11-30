@@ -85,7 +85,7 @@ mac-discharge upgrade [--check] [--yes] [--json]            # Check or install v
 mac-discharge version                                       # Compare CLI & daemon handshake info
 ```
 
-Menu Bar Settings also includes an on-demand **Software Update** card (throttled to `12h` on Settings open, zero background polling) that verifies SHA-256 + archive safety before prompting for Touch ID / admin password.
+Menu Bar Settings also includes an on-demand **Software Update** card (throttled to `12h` on Settings open, zero background polling) that validates archive safety before prompting for Touch ID / admin password.
 
 ## For AI Agents
 
