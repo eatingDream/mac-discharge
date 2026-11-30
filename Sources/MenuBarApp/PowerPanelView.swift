@@ -995,13 +995,13 @@ struct PowerPanelView: View {
 
     private func modeControlCard(_ st: PowerStatus) -> some View {
         let activeMode = st.displayControlMode
+        let controlEnabled = activeMode != .off
         let modes: [(mode: DisplayControlMode, id: String, title: String)] = [
             (.managed, "mode-managed", prefs.t("区间循环", "Cycle")),
             (.normalCeiling, "mode-normal-ceiling", prefs.t("充电上限", "Limit")),
-            (.full, "mode-full", prefs.t("充满 100%", "Full")),
-            (.off, "mode-off", prefs.t("已停用", "Off"))
+            (.full, "mode-full", prefs.t("充满 100%", "Full 100%"))
         ]
-        let selectedIndex = modes.firstIndex(where: { $0.mode == activeMode }) ?? 0
+        let selectedIndex = modes.firstIndex(where: { $0.mode == activeMode })
 
         let reduceMotion = isReduceMotionEnabled
         let slideAnim: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)
@@ -1022,48 +1022,94 @@ struct PowerPanelView: View {
             && hasBatt
             && st.batteryPercent < st.maxBatteryPercent
 
-        return VStack(spacing: 8) {
-            ZStack(alignment: .leading) {
-                GeometryReader { geo in
-                    let gap: CGFloat = 2
-                    let count = CGFloat(modes.count)
-                    let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .fill(theme.segmentActiveBg)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .stroke(theme.subtleBorder, lineWidth: 0.75)
-                        )
-                        .shadow(color: theme.isDark ? Color.clear : Color.black.opacity(0.08), radius: 1.5, x: 0, y: 0.5)
-                        .frame(width: segW, height: 28)
-                        .offset(x: CGFloat(selectedIndex) * (segW + gap))
-                        .animation(slideAnim, value: selectedIndex)
-                }
-                .frame(height: 28)
-                .allowsHitTesting(false)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(prefs.t("控电模式", "Charging Mode"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(theme.fg)
+                    .lineLimit(1)
 
-                HStack(spacing: 2) {
-                    ForEach(modes, id: \.id) { item in
-                        let isActive = (item.mode == activeMode)
-                        let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
-                            || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
-                        modeButton(
-                            id: item.id,
-                            title: item.title,
-                            active: isActive,
-                            fg: theme.fg,
-                            disabled: vm.isBusy || needsAdapter,
-                            slideAnim: slideAnim
-                        ) {
-                            if item.mode == .off && !isActive {
-                                rangeCtl.cancelDrag()
-                                if prefs.isConfirmDismissed(.off) {
-                                    ui.clearPendingConfirm()
-                                    vm.setDisplayMode(.off)
-                                } else {
-                                    ui.requestConfirm(.off)
-                                }
-                            } else {
+                Spacer(minLength: 4)
+
+                SurfaceButton(
+                    id: "mode-control-toggle",
+                    ui: ui,
+                    cornerRadius: 6,
+                    normalFill: theme.hitGhost,
+                    hoverFill: theme.hoverTint,
+                    pressedFill: theme.pressedTint,
+                    pressScale: 0.985,
+                    disabled: vm.isBusy
+                ) {
+                    rangeCtl.cancelDrag()
+                    if controlEnabled {
+                        if prefs.isConfirmDismissed(.off) {
+                            ui.clearPendingConfirm()
+                            vm.setDisplayMode(.off)
+                        } else {
+                            ui.requestConfirm(.off)
+                        }
+                    } else {
+                        ui.clearPendingConfirm()
+                        let canNormalCeiling = st.adapterControlAvailable || st.chargeInhibitAvailable
+                        vm.setDisplayMode(canNormalCeiling ? .normalCeiling : .full)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(prefs.t("启用控电", "Active"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(controlEnabled ? theme.fg2 : theme.muted)
+                            .lineLimit(1)
+
+                        toggleSwitchPill(isOn: controlEnabled)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                }
+                .accessibilityLabel(prefs.t("启用控电", "Enable Control"))
+                .accessibilityValue(controlEnabled ? prefs.t("已启用", "On") : prefs.t("已停用", "Off"))
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 7)
+            .padding(.vertical, 5)
+
+            Rectangle().fill(theme.line2).frame(height: 1)
+
+            VStack(spacing: 8) {
+                ZStack(alignment: .leading) {
+                    if let selectedIndex = selectedIndex {
+                        GeometryReader { geo in
+                            let gap: CGFloat = 2
+                            let count = CGFloat(modes.count)
+                            let segW = max(0, (geo.size.width - gap * (count - 1)) / count)
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(theme.segmentActiveBg)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .stroke(theme.subtleBorder, lineWidth: 0.75)
+                                )
+                                .shadow(color: theme.isDark ? Color.clear : Color.black.opacity(0.08), radius: 1.5, x: 0, y: 0.5)
+                                .frame(width: segW, height: 28)
+                                .offset(x: CGFloat(selectedIndex) * (segW + gap))
+                                .animation(slideAnim, value: selectedIndex)
+                        }
+                        .frame(height: 28)
+                        .allowsHitTesting(false)
+                    }
+
+                    HStack(spacing: 2) {
+                        ForEach(modes, id: \.id) { item in
+                            let isActive = (item.mode == activeMode)
+                            let needsAdapter = (item.mode == .managed && !st.adapterControlAvailable)
+                                || (item.mode == .normalCeiling && !st.adapterControlAvailable && !st.chargeInhibitAvailable)
+                            modeButton(
+                                id: item.id,
+                                title: item.title,
+                                active: isActive,
+                                fg: theme.fg,
+                                disabled: vm.isBusy || needsAdapter,
+                                slideAnim: slideAnim
+                            ) {
                                 if !isActive { rangeCtl.cancelDrag() }
                                 ui.clearPendingConfirm()
                                 vm.setDisplayMode(item.mode)
@@ -1071,42 +1117,57 @@ struct PowerPanelView: View {
                         }
                     }
                 }
-            }
-            .padding(3)
-            .background(theme.segmentTrack)
-            .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).stroke(theme.line2, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                .padding(3)
+                .background(theme.segmentTrack)
+                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).stroke(theme.line2, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
 
-            HStack(spacing: 8) {
-                dischargeOutlineButton(
-                    active: isDischargingActive,
-                    disabled: vm.isBusy || !canDischargeNow
-                ) {
-                    rangeCtl.cancelDrag()
-                    if prefs.isConfirmDismissed(.dischargeNow) {
+                HStack(spacing: 8) {
+                    dischargeOutlineButton(
+                        active: isDischargingActive,
+                        disabled: vm.isBusy || !canDischargeNow
+                    ) {
+                        rangeCtl.cancelDrag()
+                        if prefs.isConfirmDismissed(.dischargeNow) {
+                            ui.clearPendingConfirm()
+                            vm.forceDischarge()
+                        } else {
+                            ui.requestConfirm(.dischargeNow)
+                        }
+                    }
+
+                    rechargeActionButton(
+                        active: isRechargingActive,
+                        isPrimaryNext: isManaged && st.cyclePhase == .discharging && canRechargeNow,
+                        disabled: vm.isBusy || !canRechargeNow,
+                        maxPercent: st.maxBatteryPercent
+                    ) {
+                        rangeCtl.cancelDrag()
                         ui.clearPendingConfirm()
-                        vm.forceDischarge()
-                    } else {
-                        ui.requestConfirm(.dischargeNow)
+                        vm.forceRecharge()
                     }
                 }
-
-                rechargeActionButton(
-                    active: isRechargingActive,
-                    isPrimaryNext: isManaged && st.cyclePhase == .discharging && canRechargeNow,
-                    disabled: vm.isBusy || !canRechargeNow,
-                    maxPercent: st.maxBatteryPercent
-                ) {
-                    rangeCtl.cancelDrag()
-                    ui.clearPendingConfirm()
-                    vm.forceRecharge()
-                }
             }
+            .padding(8)
         }
-        .padding(8)
         .background(theme.card)
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(theme.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func toggleSwitchPill(isOn: Bool) -> some View {
+        let reduceMotion = isReduceMotionEnabled
+        return ZStack(alignment: isOn ? .trailing : .leading) {
+            Capsule()
+                .fill(isOn ? theme.green.opacity(theme.isDark ? 0.88 : 0.92) : theme.toggleTrackOff)
+                .frame(width: 30, height: 17)
+            Circle()
+                .fill(theme.toggleKnob)
+                .frame(width: 13, height: 13)
+                .padding(2)
+                .shadow(color: Color.black.opacity(0.24), radius: 1, y: 0.5)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isOn)
     }
 
     private func dischargeOutlineButton(
@@ -1233,7 +1294,6 @@ struct PowerPanelView: View {
         let keepAwake = st.clamshellKeepAwake
         let expInst = st.apiVersion >= 2 ? st.instanceId : nil
         let expRev = st.apiVersion >= 2 ? st.stateRev : nil
-        let reduceMotion = isReduceMotionEnabled
 
         return VStack(alignment: .leading, spacing: 0) {
             Text(prefs.t("充放电区间与唤醒", "Range & Clamshell"))
@@ -1359,17 +1419,7 @@ struct PowerPanelView: View {
                             .padding(.vertical, 2)
                             .background(Capsule().fill(sleepBadgeBg))
 
-                        ZStack(alignment: keepAwake ? .trailing : .leading) {
-                            Capsule()
-                                .fill(keepAwake ? theme.green.opacity(theme.isDark ? 0.88 : 0.92) : theme.toggleTrackOff)
-                                .frame(width: 30, height: 17)
-                            Circle()
-                                .fill(theme.toggleKnob)
-                                .frame(width: 13, height: 13)
-                                .padding(2)
-                                .shadow(color: Color.black.opacity(0.24), radius: 1, y: 0.5)
-                        }
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: keepAwake)
+                        toggleSwitchPill(isOn: keepAwake)
                     }
                     .padding(.leading, 12)
                     .padding(.trailing, 6)
