@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$(uname -m)" != "arm64" ]]; then
+if [[ "$(uname -m)" != "arm64" && "${MAC_DISCHARGE_CROSS_BUILD:-0}" != "1" ]]; then
     echo "Error: mac-discharge requires Apple Silicon (arm64); Intel Macs (x86_64) are unsupported." >&2
     exit 1
 fi

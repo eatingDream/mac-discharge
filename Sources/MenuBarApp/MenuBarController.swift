@@ -38,7 +38,7 @@ private final class FloatingPanel: NSPanel {
 }
 
 final class MenuBarController: NSObject {
-    private let panelWidth: CGFloat = 356
+    private let panelWidth: CGFloat = PowerPanelView.defaultWidth
     private let statusItem: NSStatusItem
     private let prefs = AppPreferences()
     private let vm: MonitorViewModel
@@ -49,7 +49,7 @@ final class MenuBarController: NSObject {
     private var hosting: NSHostingController<PowerPanelView>?
     private var panel: FloatingPanel?
 
-    private var targetHeight: CGFloat = 394
+    private var targetHeight: CGFloat = 460
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var resignKeyObserver: NSObjectProtocol?
@@ -66,8 +66,8 @@ final class MenuBarController: NSObject {
     private var animStartTime: CFTimeInterval = 0
     private var animDuration: CFTimeInterval = 0.22
     private var lastShadowInvalidateTime: CFTimeInterval = 0
-    private var animStartHeight: CGFloat = 394
-    private var animEndHeight: CGFloat = 394
+    private var animStartHeight: CGFloat = 460
+    private var animEndHeight: CGFloat = 460
     private var animAnchorX: CGFloat = 0
     private var animAnchorTopY: CGFloat = 0
     private var animAnchorMinY: CGFloat = 0

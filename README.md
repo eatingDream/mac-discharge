@@ -21,7 +21,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mac-discharge-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/mac-discharge-light.png">
-  <img src="docs/images/mac-discharge-dark.png" alt="MacDischarge Menu Bar Panel" width="356">
+  <img src="docs/images/mac-discharge-dark.png" alt="MacDischarge Menu Bar Panel" width="348">
 </picture>
 
 </div>
@@ -37,8 +37,8 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 | :--- | :--- |
 | **Strict Privilege Separation** | Only `/usr/local/libexec/mac-discharge-daemon` accesses `AppleSMC` and `SleepGuard`; `MacDischarge.app` and `mac-discharge` link zero `IOKit.framework` or `smc_open` symbols. |
 | **`LOCAL_PEERTOKEN` + `CDHash` Auth** | Mutating Unix socket commands verify kernel `audit_token_t` and SHA-256 `CDHash` against root-owned `allowed_clients.json`, preventing unapproved local client tampering. |
-| **3-Mode Control & Adaptive Bar** | Independent **Active** control switch plus **Range Cycle** (`min 10–80%`, `max 30–100%`, gap `>= 20%`) with **Discharge Now** / **Recharge Now** quick actions, **Charge Limit** (`50–100%`, default `95%`), and **Full 100%**, alongside direct steppers and **Keep Awake Closed** toggle. |
-| **Battery Health & Live Telemetry** | Displays **System Health** (`NominalChargeCapacity`), **True Health** (`AppleRawMaxCapacity`), cycle count, remaining time, live SMC/SleepGuard status, battery temperature (`°C`), and a 36-sample wattage trend chart. |
+| **3-Mode Control & Adaptive Bar** | Independent **Active** control switch plus **Range Cycle** (`min 10–80%`, `max 30–100%`, gap `>= 20%`) with **Discharge Now** / **Recharge Now** quick actions, **Charge Limit** (`50–100%`, default `95%`), and **Full 100%**, paired with a draggable battery range bar on the main popover and fine-grained threshold steppers + **Keep Awake Closed** in Settings. |
+| **Live Telemetry & Battery Health** | Main popover surfaces live battery/adapter/load wattage, USB-C PD contract, remaining time, SMC/SleepGuard status, battery temperature (`°C`), and a 36-sample wattage trend chart; Settings surfaces **System Health** (`NominalChargeCapacity`), **True Health** (`AppleRawMaxCapacity`), and cycle count. |
 | **Hardware Thermal Cutoff** | Monitors `AppleSmartBatteryPack` temperature (`0.01 °C`) and `ProcessInfo.thermalState`; restores AC immediately at `>= 45 °C`, `.critical`, or clamshell `.serious`, unlocking only at `<= 41 °C`. |
 | **`<0.03%` Event-Driven Idle Overhead** | Driven by `IOPSNotification`, `IORegisterForSystemPower`, and coalesced timers (`30s` idle / `5s` active / `2s` near floor) with cached SMC `KEYINFO` and USB-PD lookups. |
 | **`Clam Guard` Coexistence** | Non-clobbering `SleepGuard` tracks external `SleepDisabled` ownership and surfaces live active, standby, and external state in the CLI and menu bar—never overriding `Clam Guard` on release or forcing sleep settings back on mid-session external clear. |
