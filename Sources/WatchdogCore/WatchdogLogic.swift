@@ -1,5 +1,176 @@
+import Darwin
 import Foundation
 import IPCProtocol
+
+private enum PrivateStateFileIO {
+    private static let systemSymlinkRoots: Set<String> = ["/tmp", "/var", "/etc"]
+
+    static func posixError(_ code: Int32, path: String, detail: String) -> NSError {
+        NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(code),
+            userInfo: [
+                NSFilePathErrorKey: path,
+                NSLocalizedDescriptionKey: "\(detail): \(path)"
+            ]
+        )
+    }
+
+    static func isSymlink(atPath path: String) -> Bool {
+        var st = stat()
+        if lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+            return true
+        }
+        let url = URL(fileURLWithPath: path)
+        if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+            return true
+        }
+        return false
+    }
+
+    static func rejectSymlinkOrNonRegularIfPresent(atPath path: String) throws {
+        if isSymlink(atPath: path) {
+            throw posixError(ELOOP, path: path, detail: "Refusing symbolic link target")
+        }
+        var st = stat()
+        if lstat(path, &st) == 0 {
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFLNK {
+                throw posixError(ELOOP, path: path, detail: "Refusing symbolic link target")
+            }
+            if fileType != S_IFREG {
+                throw posixError(EINVAL, path: path, detail: "Refusing non-regular file target")
+            }
+        } else if errno != ENOENT {
+            throw posixError(errno, path: path, detail: "Failed to inspect target file")
+        }
+    }
+
+    static func ensureSafeParentDirectory(for fileURL: URL) throws -> URL {
+        let dirURL = fileURL.deletingLastPathComponent()
+        let dirPath = dirURL.path
+        if !systemSymlinkRoots.contains(dirPath) && isSymlink(atPath: dirPath) {
+            throw posixError(ELOOP, path: dirPath, detail: "Refusing symbolic link parent directory")
+        }
+        var dirSt = stat()
+        if lstat(dirPath, &dirSt) == 0 {
+            let modeType = dirSt.st_mode & S_IFMT
+            if !systemSymlinkRoots.contains(dirPath) && modeType == S_IFLNK {
+                throw posixError(ELOOP, path: dirPath, detail: "Refusing symbolic link parent directory")
+            }
+            if modeType != S_IFDIR && !systemSymlinkRoots.contains(dirPath) {
+                throw posixError(ENOTDIR, path: dirPath, detail: "Parent path is not a directory")
+            }
+        } else if errno == ENOENT {
+            try FileManager.default.createDirectory(
+                at: dirURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            if !systemSymlinkRoots.contains(dirPath) && isSymlink(atPath: dirPath) {
+                throw posixError(ELOOP, path: dirPath, detail: "Refusing symbolic link parent directory")
+            }
+        } else {
+            throw posixError(errno, path: dirPath, detail: "Failed to inspect parent directory")
+        }
+        return dirURL
+    }
+
+    static func writeAtomic0600(_ data: Data, toPath path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        let dirURL = try ensureSafeParentDirectory(for: url)
+        try rejectSymlinkOrNonRegularIfPresent(atPath: path)
+
+        let tmpName = ".\(url.lastPathComponent).tmp.\(getpid()).\(UUID().uuidString)"
+        let tmpPath = dirURL.appendingPathComponent(tmpName).path
+        let fd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw posixError(errno, path: tmpPath, detail: "Failed to create temporary state file")
+        }
+
+        var fdClosed = false
+        do {
+            guard fchmod(fd, 0o600) == 0 else {
+                throw posixError(errno, path: tmpPath, detail: "Failed to enforce 0600 permissions")
+            }
+            try data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var written = 0
+                while written < rawBuf.count {
+                    let rc = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
+                    if rc < 0 {
+                        if errno == EINTR { continue }
+                        throw posixError(errno, path: tmpPath, detail: "Failed to write state file")
+                    }
+                    written += rc
+                }
+            }
+            guard fsync(fd) == 0 else {
+                throw posixError(errno, path: tmpPath, detail: "Failed to sync state file")
+            }
+            fdClosed = true
+            guard close(fd) == 0 else {
+                throw posixError(errno, path: tmpPath, detail: "Failed to close temporary state file")
+            }
+            try rejectSymlinkOrNonRegularIfPresent(atPath: path)
+            guard rename(tmpPath, path) == 0 else {
+                throw posixError(errno, path: path, detail: "Failed to atomically replace state file")
+            }
+        } catch {
+            if !fdClosed { _ = close(fd) }
+            _ = unlink(tmpPath)
+            throw error
+        }
+    }
+
+    static func readRegularNoFollow(atPath path: String) throws -> Data? {
+        if isSymlink(atPath: path) {
+            throw posixError(ELOOP, path: path, detail: "Refusing symbolic link state file")
+        }
+        var lst = stat()
+        if lstat(path, &lst) != 0 {
+            if errno == ENOENT { return nil }
+            throw posixError(errno, path: path, detail: "Failed to inspect state file")
+        }
+        let fileType = lst.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            throw posixError(ELOOP, path: path, detail: "Refusing symbolic link state file")
+        }
+        guard fileType == S_IFREG else {
+            throw posixError(EINVAL, path: path, detail: "Refusing non-regular state file")
+        }
+
+        let fd = open(path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw posixError(errno, path: path, detail: "Failed to open state file")
+        }
+        defer { _ = close(fd) }
+
+        var fst = stat()
+        guard fstat(fd, &fst) == 0, (fst.st_mode & S_IFMT) == S_IFREG else {
+            throw posixError(EINVAL, path: path, detail: "Refusing non-regular open descriptor")
+        }
+
+        var result = Data()
+        var chunk = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let n = chunk.withUnsafeMutableBytes { buf in
+                Darwin.read(fd, buf.baseAddress!, buf.count)
+            }
+            if n > 0 {
+                result.append(chunk, count: n)
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw posixError(errno, path: path, detail: "Failed to read state file")
+            }
+        }
+        return result
+    }
+}
 
 public protocol ConfigStoreProtocol {
     func load() -> AppConfig
@@ -14,8 +185,7 @@ public final class FileConfigStore: ConfigStoreProtocol {
     }
 
     public func load() -> AppConfig {
-        let url = URL(fileURLWithPath: path)
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? PrivateStateFileIO.readRegularNoFollow(atPath: path),
               let cfg = try? JSONDecoder().decode(AppConfig.self, from: data),
               cfg.isValid else {
             return AppConfig()
@@ -24,14 +194,10 @@ public final class FileConfigStore: ConfigStoreProtocol {
     }
 
     public func save(_ config: AppConfig) throws {
-        let url = URL(fileURLWithPath: path)
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        try PrivateStateFileIO.writeAtomic0600(data, toPath: path)
     }
 }
 
@@ -77,21 +243,17 @@ public final class FileHandoffStore: HandoffStoreProtocol {
     }
 
     public func write(_ state: UpgradeHandoffState) throws {
-        let url = URL(fileURLWithPath: path)
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(state)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        try PrivateStateFileIO.writeAtomic0600(data, toPath: path)
     }
 
     public func consume() -> (state: UpgradeHandoffState?, hadCorruptFile: Bool) {
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else {
+        var lst = stat()
+        guard lstat(path, &lst) == 0 else {
             return (nil, false)
         }
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let data = try? Data(contentsOf: url),
+        defer { _ = unlink(path) }
+        guard let data = try? PrivateStateFileIO.readRegularNoFollow(atPath: path),
               let state = try? JSONDecoder().decode(UpgradeHandoffState.self, from: data) else {
             return (nil, true)
         }
@@ -99,7 +261,7 @@ public final class FileHandoffStore: HandoffStoreProtocol {
     }
 
     public func clear() {
-        try? FileManager.default.removeItem(atPath: path)
+        _ = unlink(path)
     }
 }
 
@@ -190,11 +352,11 @@ public final class FileRuntimeStateStore: RuntimeStateStoreProtocol {
     }
 
     public func load() -> RuntimeStateLoadResult {
-        let url = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: path) else {
+        var lst = stat()
+        if lstat(path, &lst) != 0 && errno == ENOENT {
             return .missing
         }
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? PrivateStateFileIO.readRegularNoFollow(atPath: path),
               let state = try? JSONDecoder().decode(RuntimeState.self, from: data),
               state.isValidCombination else {
             return .corrupt
@@ -203,18 +365,14 @@ public final class FileRuntimeStateStore: RuntimeStateStoreProtocol {
     }
 
     public func save(_ state: RuntimeState) throws {
-        let url = URL(fileURLWithPath: path)
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(state)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        try PrivateStateFileIO.writeAtomic0600(data, toPath: path)
     }
 
     public func clear() {
-        try? FileManager.default.removeItem(atPath: path)
+        _ = unlink(path)
     }
 }
 
