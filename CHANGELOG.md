@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.3.0](https://github.com/eatingDream/mac-discharge/compare/v2.2.1...v2.3.0) (2026-11-30)
+
+
+### Features
+
+* **ui:** rebalance compact menu bar monitor and settings popovers ([#18](https://github.com/eatingDream/mac-discharge/issues/18)) ([5763bb4](https://github.com/eatingDream/mac-discharge/commit/5763bb4dc75d6734c54f0f04861604e5356e8fa2))
+
 ## [2.2.1](https://github.com/eatingDream/mac-discharge/compare/v2.2.0...v2.2.1) (2026-11-30)
 
 
