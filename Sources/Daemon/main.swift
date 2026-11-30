@@ -14,6 +14,7 @@ private final class DaemonRuntimeCoordinator {
     private var pendingEventWorkItem: DispatchWorkItem?
     private var signalSources: [DispatchSourceSignal] = []
     private var shuttingDown = false
+    private var upgradeRestartScheduled = false
 
     init(controller: DischargeController, server: IPCServer) {
         self.controller = controller
@@ -139,11 +140,17 @@ private final class DaemonRuntimeCoordinator {
         }
     }
 
-    private func performGracefulShutdown(signalNumber: Int32) {
-        guard !shuttingDown else { return }
-        shuttingDown = true
+    func schedulePostUpgradeRestart(appPath: String, consoleUID: uid_t, noLaunch: Bool) {
+        queue.async { [weak self] in
+            guard let self = self, !self.shuttingDown, !self.upgradeRestartScheduled else { return }
+            self.upgradeRestartScheduled = true
+            self.queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.performPostUpgradeShutdown(appPath: appPath, consoleUID: consoleUID, noLaunch: noLaunch)
+            }
+        }
+    }
 
-        print("[mac-discharge-daemon] received signal \(signalNumber); shutting down safely...")
+    private func teardownRuntimeSourcesLocked() {
         pendingEventWorkItem?.cancel()
         pendingEventWorkItem = nil
 
@@ -157,6 +164,32 @@ private final class DaemonRuntimeCoordinator {
             src.cancel()
         }
         signalSources.removeAll()
+    }
+
+    private func performPostUpgradeShutdown(appPath: String, consoleUID: uid_t, noLaunch: Bool) {
+        guard !shuttingDown else { return }
+        shuttingDown = true
+
+        print("[mac-discharge-daemon] completing self-upgrade restart (relaunchApp=\(!noLaunch))...")
+        teardownRuntimeSourcesLocked()
+
+        smc_stop_wake_listener()
+        server.stop()
+        controller.shutdown()
+        if !noLaunch {
+            DaemonSelfUpdater.relaunchUserMenuBarApp(appPath: appPath, consoleUID: consoleUID)
+        }
+        fflush(stdout)
+        fflush(stderr)
+        Darwin.exit(0)
+    }
+
+    private func performGracefulShutdown(signalNumber: Int32) {
+        guard !shuttingDown else { return }
+        shuttingDown = true
+
+        print("[mac-discharge-daemon] received signal \(signalNumber); shutting down safely...")
+        teardownRuntimeSourcesLocked()
 
         smc_stop_wake_listener()
         server.stop()
@@ -234,6 +267,23 @@ private func runDaemonMain() -> Int32 {
         daemonSourceHash: BuildVersion.version
     )
     controller.startup()
+
+    let selfUpdater = DaemonSelfUpdater(
+        environment: DaemonUpgradeEnvironment(
+            prepareUpgradeHandoff: { ttl in
+                let st = try controller.prepareForUpgrade(ttlSeconds: ttl)
+                gRuntimeCoordinator?.notifyClientMutation()
+                return st
+            },
+            cancelUpgradeHandoff: {
+                controller.cancelUpgradeHandoff()
+                gRuntimeCoordinator?.notifyClientMutation()
+            },
+            schedulePostUpgradeRestart: { _, _, _ in
+                // Actual restart is triggered in server.onAfterResponseSent after the IPC reply socket is flushed and closed.
+            }
+        )
+    )
 
     let peerAuthorizer = CDHashPeerAuthorizer()
     let server = IPCServer(authorizer: peerAuthorizer) { req, _ in
@@ -399,6 +449,55 @@ private func runDaemonMain() -> Int32 {
                 )
             }
 
+        case "apply_upgrade":
+            let noLaunch = req.noLaunch ?? false
+            do {
+                let outcome = try selfUpdater.applyUpgrade(noLaunch: noLaunch)
+                switch outcome {
+                case .upToDate(let current, let remote):
+                    return IPCResponse(
+                        ok: true,
+                        message: "up_to_date",
+                        currentVersion: current,
+                        remoteVersion: remote,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                case .noPublishedRelease(let current):
+                    return IPCResponse(
+                        ok: true,
+                        message: "no_published_release",
+                        currentVersion: current,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                case .upgraded(let current, let info):
+                    return IPCResponse(
+                        ok: true,
+                        message: "upgraded",
+                        currentVersion: current,
+                        remoteVersion: info.tagName,
+                        upgradedVersion: info.tagName,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            } catch let err as ReleaseUpdaterError {
+                return IPCResponse(
+                    ok: false,
+                    errorCode: ReleaseUpdater.ipcErrorCode(for: err),
+                    error: err.localizedMessage(lang: .en),
+                    handshake: controller.handshake(),
+                    status: controller.status(daemonRunning: true)
+                )
+            } catch {
+                return makeIPCErrorResponse(
+                    error: error,
+                    handshake: controller.handshake(),
+                    status: controller.status(daemonRunning: true)
+                )
+            }
+
         default:
             return IPCResponse(
                 ok: false,
@@ -412,6 +511,19 @@ private func runDaemonMain() -> Int32 {
 
     let coordinator = DaemonRuntimeCoordinator(controller: controller, server: server)
     gRuntimeCoordinator = coordinator
+    server.onAfterResponseSent = { [weak coordinator] req, resp in
+        guard req.command == "apply_upgrade",
+              resp.ok,
+              resp.upgradedVersion != nil,
+              let pending = selfUpdater.takePendingPostUpgradeRestart() else {
+            return
+        }
+        coordinator?.schedulePostUpgradeRestart(
+            appPath: pending.appPath,
+            consoleUID: pending.consoleUID,
+            noLaunch: pending.noLaunch
+        )
+    }
     coordinator.installSignalHandlers()
 
     do {

@@ -28,7 +28,7 @@
 - `mac-discharge full-charge [--json]`
 - `mac-discharge toggle [--json]`
 - `mac-discharge config [--min 10-80] [--max 30-100] [--normal-max 50-100] [--clamshell-keep-awake <on|off>] [--json]`
-- `mac-discharge upgrade [--check] [--yes] [--json]`
+- `mac-discharge upgrade [--check] [--yes] [--no-launch] [--json]`
 - `mac-discharge version`
 
 ## Key Paths

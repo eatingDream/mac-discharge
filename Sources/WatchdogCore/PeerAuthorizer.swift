@@ -45,7 +45,7 @@ public struct AllowedClientsFile: Codable, Equatable {
 public enum PeerCodeSignInspector {
     public static func isMutatingCommand(_ command: String) -> Bool {
         switch command {
-        case "set_enabled", "toggle", "set_mode", "set_config", "force_discharge", "force_recharge":
+        case "set_enabled", "toggle", "set_mode", "set_config", "force_discharge", "force_recharge", "apply_upgrade":
             return true
         default:
             return false
@@ -100,7 +100,7 @@ public enum PeerCodeSignInspector {
 // Production peer authorizer:
 // - prepare_upgrade / restore_and_stop: strictly root (uid == 0)
 // - hello / ping / status: root OR active /dev/console user (uid >= 500)
-// - set_enabled / toggle / set_mode / set_config / force_discharge / force_recharge:
+// - set_enabled / toggle / set_mode / set_config / force_discharge / force_recharge / apply_upgrade:
 //   root OR (active /dev/console user AND verified CDHash in allowed_clients.json)
 // - unknown commands: default-deny
 public final class CDHashPeerAuthorizer: PeerAuthorizing {
@@ -256,7 +256,7 @@ public final class CDHashPeerAuthorizer: PeerAuthorizing {
                 message: "Access denied for non-console user (uid=\(peer.uid))."
             )
 
-        case "set_enabled", "toggle", "set_mode", "set_config", "force_discharge", "force_recharge":
+        case "set_enabled", "toggle", "set_mode", "set_config", "force_discharge", "force_recharge", "apply_upgrade":
             if peer.isRoot {
                 return nil
             }

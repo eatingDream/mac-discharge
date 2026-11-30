@@ -81,11 +81,11 @@ mac-discharge discharge                                     # 在区间控制内
 mac-discharge recharge                                      # 在区间控制内立即恢复充电至上限
 mac-discharge full-charge                                   # 临时满充至 100%（保留已保存上限）
 mac-discharge off                                           # 关闭阻断与限充，恢复正常供电
-mac-discharge upgrade [--check] [--yes] [--json]            # 检查或校验升级官方 GitHub Release
+mac-discharge upgrade [--check] [--yes] [--no-launch] [--json] # 通过已授权守护进程免密校验升级官方 Release
 mac-discharge version                                       # 比对 CLI 与守护进程握手版本信息
 ```
 
-菜单栏「设置」页提供按需**版本更新**卡片（打开设置时 12 小时节流检查，零后台轮询），安装前自动校验归档安全并弹出管理员授权框。
+菜单栏「设置」页内置**自动更新**开关（默认开启，每 6 小时后台检查 GitHub Releases），发现新版后由已授权守护进程自动完成归档与代码签名校验、原子替换、放电状态无缝交接与免密重启。
 
 ## 面向 AI Agent
 

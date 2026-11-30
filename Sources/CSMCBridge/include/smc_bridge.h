@@ -117,6 +117,17 @@ bool smc_start_power_event_listener(
 );
 void smc_stop_wake_listener(void);
 
+// Installs staged MacDischarge.app and mac-discharge CLI into home_dir/Applications and home_dir/.local/bin.
+// When called by root (geteuid() == 0), drops kernel privileges to (uid, gid) (uid >= 500) before touching home_dir.
+// Returns 0 on success, 2 on symlink rejection, or non-zero failure/timeout status.
+int smc_install_user_artifacts(
+    uid_t uid,
+    gid_t gid,
+    const char *app_src,
+    const char *cli_src,
+    const char *home_dir
+);
+
 #ifdef __cplusplus
 }
 #endif

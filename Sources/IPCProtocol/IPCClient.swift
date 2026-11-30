@@ -158,6 +158,9 @@ public func ipcWriteAllFD(_ fd: Int32, data: Data) -> Bool {
 }
 
 public final class IPCClient {
+    public static let defaultTimeoutSeconds = 5
+    public static let upgradeTimeoutSeconds = 180
+
     private let socketPath: String
     private let keepAliveRequested: Bool
     private let expectedServerUID: uid_t?
@@ -276,11 +279,14 @@ public final class IPCClient {
         throw IPCError.serverError(helloError ?? ping.error ?? "Daemon handshake failed")
     }
 
-    public func send(_ request: IPCRequest, timeoutSec: Int = 5) throws -> IPCResponse {
-        if !keepAliveRequested {
-            return try sendOneShot(request, timeoutSec: timeoutSec)
+    public func send(_ request: IPCRequest, timeoutSec: Int? = nil) throws -> IPCResponse {
+        let resolvedTimeout = timeoutSec ?? (
+            request.command == "apply_upgrade" ? Self.upgradeTimeoutSeconds : Self.defaultTimeoutSeconds
+        )
+        if !keepAliveRequested || request.command == "apply_upgrade" {
+            return try sendOneShot(request, timeoutSec: resolvedTimeout)
         }
-        return try sendPersistent(request, timeoutSec: timeoutSec)
+        return try sendPersistent(request, timeoutSec: resolvedTimeout)
     }
 
     private func sendOneShot(_ request: IPCRequest, timeoutSec: Int) throws -> IPCResponse {

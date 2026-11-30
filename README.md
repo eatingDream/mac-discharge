@@ -81,11 +81,11 @@ mac-discharge discharge                                     # Force discharge in
 mac-discharge recharge                                      # Force recharge up to max ceiling
 mac-discharge full-charge                                   # Temporary 100% charge (keeps saved cap)
 mac-discharge off                                           # Restore normal AC & disable limits
-mac-discharge upgrade [--check] [--yes] [--json]            # Check or install verified GitHub Release
+mac-discharge upgrade [--check] [--yes] [--no-launch] [--json] # Zero-prompt verified GitHub Release upgrade
 mac-discharge version                                       # Compare CLI & daemon handshake info
 ```
 
-Menu Bar Settings also includes an on-demand **Software Update** card (throttled to `12h` on Settings open, zero background polling) that validates archive safety before prompting for Touch ID / admin password.
+Menu Bar Settings includes an **Auto Update** toggle (enabled by default) that checks GitHub Releases in the background (`6h` cadence) and performs signature-verified, zero-prompt atomic upgrades + seamless state handoff via the authorized daemon.
 
 ## For AI Agents
 

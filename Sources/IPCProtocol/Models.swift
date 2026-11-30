@@ -701,6 +701,7 @@ public struct IPCRequest: Codable {
     public var expectedInstanceId: String?
     public var expectedStateRev: UInt64?
     public var handoffTTLSeconds: Int?
+    public var noLaunch: Bool?
 
     public init(
         command: String,
@@ -713,7 +714,8 @@ public struct IPCRequest: Codable {
         clamshellKeepAwake: Bool? = nil,
         expectedInstanceId: String? = nil,
         expectedStateRev: UInt64? = nil,
-        handoffTTLSeconds: Int? = nil
+        handoffTTLSeconds: Int? = nil,
+        noLaunch: Bool? = nil
     ) {
         self.command = command
         self.enabled = enabled
@@ -726,6 +728,7 @@ public struct IPCRequest: Codable {
         self.expectedInstanceId = expectedInstanceId
         self.expectedStateRev = expectedStateRev
         self.handoffTTLSeconds = handoffTTLSeconds
+        self.noLaunch = noLaunch
     }
 }
 
@@ -735,6 +738,9 @@ public struct IPCResponse: Codable {
     public var errorCode: String?
     public var error: String?
     public var message: String?
+    public var currentVersion: String?
+    public var remoteVersion: String?
+    public var upgradedVersion: String?
     public var handshake: DaemonHandshake?
     public var status: PowerStatus?
 
@@ -744,6 +750,9 @@ public struct IPCResponse: Codable {
         errorCode: String? = nil,
         error: String? = nil,
         message: String? = nil,
+        currentVersion: String? = nil,
+        remoteVersion: String? = nil,
+        upgradedVersion: String? = nil,
         handshake: DaemonHandshake? = nil,
         status: PowerStatus? = nil
     ) {
@@ -752,6 +761,9 @@ public struct IPCResponse: Codable {
         self.errorCode = errorCode
         self.error = error
         self.message = message
+        self.currentVersion = currentVersion
+        self.remoteVersion = remoteVersion
+        self.upgradedVersion = upgradedVersion
         self.handshake = handshake
         self.status = status
     }
@@ -812,6 +824,15 @@ public enum IPCErrorCode {
     public static let sleepGuardReadFailed = "sleep_guard_read_failed"
     public static let sleepGuardReadbackMismatch = "sleep_guard_readback_mismatch"
     public static let sleepGuardCorruptSnapshot = "sleep_guard_corrupt_snapshot"
+
+    // Self-upgrade
+    public static let upgradeRateLimited = "upgrade_rate_limited"
+    public static let upgradeUntrustedURL = "upgrade_untrusted_url"
+    public static let upgradeNetworkFailed = "upgrade_network_failed"
+    public static let upgradeInvalidRelease = "upgrade_invalid_release"
+    public static let upgradeAssetTooLarge = "upgrade_asset_too_large"
+    public static let upgradeUnsafeArchive = "upgrade_unsafe_archive"
+    public static let upgradeFailed = "upgrade_failed"
 }
 
 private func ipcContainsCJK(_ text: String) -> Bool {
@@ -974,6 +995,34 @@ public func localizedErrorMessage(code: String?, fallback: String?, lang: IPCLan
             return lang == .zh
                 ? "休眠快照文件已损坏，已保留现场以防覆盖系统休眠设置"
                 : "Sleep snapshot file is corrupt; preserved without clobbering system sleep settings."
+        case IPCErrorCode.upgradeRateLimited:
+            return lang == .zh
+                ? "GitHub API 请求受限，请稍后再试"
+                : "GitHub API rate limit reached; please try again later."
+        case IPCErrorCode.upgradeUntrustedURL:
+            return lang == .zh
+                ? "已拒绝不受信任的更新地址（仅允许固定 GitHub HTTPS 域名）"
+                : "Rejected untrusted update URL (only pinned GitHub HTTPS hosts are allowed)."
+        case IPCErrorCode.upgradeNetworkFailed:
+            return lang == .zh
+                ? "连接 GitHub Releases 下载更新失败，请检查网络连接"
+                : "Failed to reach GitHub Releases for update download."
+        case IPCErrorCode.upgradeInvalidRelease:
+            return lang == .zh
+                ? "GitHub Release 元数据无效或缺少 arm64 安装包"
+                : "Invalid GitHub Release metadata or missing arm64 archive asset."
+        case IPCErrorCode.upgradeAssetTooLarge:
+            return lang == .zh
+                ? "升级安装包体积超出安全上限（最大 50 MiB）"
+                : "Release archive exceeds the maximum allowed size limit (50 MiB)."
+        case IPCErrorCode.upgradeUnsafeArchive:
+            return lang == .zh
+                ? "升级归档文件或代码签名安全校验未通过"
+                : "Release archive or code signature failed security validation."
+        case IPCErrorCode.upgradeFailed:
+            return lang == .zh
+                ? "后台服务升级失败"
+                : "Background daemon upgrade failed."
         default:
             break
         }

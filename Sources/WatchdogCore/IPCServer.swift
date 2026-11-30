@@ -7,6 +7,7 @@ import IPCProtocol
 public final class IPCServer {
     public typealias RequestHandler = (IPCRequest, PeerIdentity) -> IPCResponse
     public typealias PeerCDHashResolver = (Int32) -> String?
+    public typealias ResponseCompletionHandler = (IPCRequest, IPCResponse) -> Void
 
     private static let maxTotalConnections = 16
     private static let maxPersistentConnections = 4
@@ -45,6 +46,7 @@ public final class IPCServer {
     private let cdhashResolver: PeerCDHashResolver
     private let consoleUIDProvider: () -> uid_t?
     private let handler: RequestHandler
+    public var onAfterResponseSent: ResponseCompletionHandler?
 
     private let stateLock = NSLock()
     private var listenFD: Int32 = -1
@@ -266,7 +268,8 @@ public final class IPCServer {
         }
 
         let resp = handler(req, freshPeer)
-        return (resp, true)
+        let allowKeepAlive = (req.command != "apply_upgrade")
+        return (resp, allowKeepAlive)
     }
 
     private func handleInitialClient(_ fd: Int32) {
@@ -328,6 +331,7 @@ public final class IPCServer {
         let (resp, canKeepAlive) = processDecodedRequest(req, fd: fd, peerUID: peerUID, cachedCDHash: &cachedCDHash)
         guard sendResponse(fd, resp) else {
             finishOneShotClient(fd)
+            onAfterResponseSent?(req, resp)
             return
         }
 
@@ -335,8 +339,10 @@ public final class IPCServer {
         // so 12+ slots remain guaranteed for one-shot CLI invocations!
         guard canKeepAlive, isAccepting(), tryAcquirePersistentSlot() else {
             finishOneShotClient(fd)
+            onAfterResponseSent?(req, resp)
             return
         }
+        onAfterResponseSent?(req, resp)
 
         let session = PersistentClientSession(
             fd: fd,
@@ -490,14 +496,48 @@ public final class IPCServer {
             return false
         }
 
+        if req.command == "apply_upgrade" {
+            // Never execute slow network/disk upgrades on the shared persistentIOQueue!
+            // Detach the socket from persistent kqueue sources and run on concurrent workerQueue.
+            guard session.markClosingOnce() else { return false }
+            if let timer = session.idleTimer {
+                session.idleTimer = nil
+                timer.setEventHandler {}
+                timer.cancel()
+            }
+            if let readSrc = session.readSource {
+                session.readSource = nil
+                readSrc.setEventHandler {}
+                readSrc.cancel()
+            }
+            releasePersistentSlot()
+            let fd = session.fd
+            let peerUID = session.peerUID
+            let initialCDHash = session.cachedCDHash
+            workerQueue.async { [weak self] in
+                guard let self = self else {
+                    Darwin.close(fd)
+                    return
+                }
+                var cdhash = initialCDHash
+                let (resp, _) = self.processDecodedRequest(req, fd: fd, peerUID: peerUID, cachedCDHash: &cdhash)
+                _ = self.sendResponse(fd, resp)
+                self.finishOneShotClient(fd)
+                self.onAfterResponseSent?(req, resp)
+            }
+            return false
+        }
+
         var cdhash = session.cachedCDHash
         let (resp, keepOpen) = processDecodedRequest(req, fd: session.fd, peerUID: session.peerUID, cachedCDHash: &cdhash)
         session.cachedCDHash = cdhash
 
         guard sendResponse(session.fd, resp), keepOpen, isAccepting() else {
             teardownPersistentSession(session)
+            onAfterResponseSent?(req, resp)
             return false
         }
+        onAfterResponseSent?(req, resp)
         return true
     }
 
