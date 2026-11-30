@@ -1301,6 +1301,35 @@ struct PowerPanelView: View {
             Rectangle().fill(theme.line2).frame(height: 1)
 
             HStack(spacing: 4) {
+                let ipcLang = IPCLanguage.from(prefs.t("zh", "en"))
+                let sleepState = vm.status?.clamshellSleepDisplayState ?? (keepAwake ? .standbyManaged : .offUnmanaged)
+                let sleepBadgeText = vm.status?.localizedClamshellBadge(lang: ipcLang)
+                    ?? (keepAwake
+                        ? prefs.t("待命 · 放电托管", "Standby · Managed")
+                        : prefs.t("未开启 · 未托管", "Off · Unmanaged"))
+                let sleepDetailText = vm.status?.localizedClamshellDetail(lang: ipcLang)
+                    ?? prefs.t("未开启 · 未托管（合盖正常休眠）", "Off · Unmanaged (normal lid sleep)")
+                let sleepBadgeFg: Color = {
+                    switch sleepState {
+                    case .activeManaged: return theme.green
+                    case .activeExternalManagedOn, .activeExternalUnmanaged: return theme.accent
+                    case .standbyManaged: return theme.amber
+                    case .offUnmanaged: return theme.muted
+                    }
+                }()
+                let sleepBadgeBg: Color = {
+                    switch sleepState {
+                    case .activeManaged: return theme.greenSoft
+                    case .activeExternalManagedOn, .activeExternalUnmanaged: return theme.accentSoft
+                    case .standbyManaged: return theme.amberSoft
+                    case .offUnmanaged: return theme.pill
+                    }
+                }()
+                let clamshellHintText = prefs.t(
+                    "\(sleepDetailText)。右侧开关控制是否由 MacDischarge 在阻断供电放电期间自动托管防休眠（不覆盖外部已开启的系统设置）。",
+                    "\(sleepDetailText). Toggle controls whether MacDischarge auto-manages sleep prevention while AC is blocked (never clobbers external settings)."
+                )
+
                 SurfaceButton(
                     id: "card-clamshell-toggle",
                     ui: ui,
@@ -1314,13 +1343,21 @@ struct PowerPanelView: View {
                         vm.setClamshell(!keepAwake)
                     }
                 ) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Text(prefs.t("合盖保持唤醒", "Keep Awake Closed"))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundColor(theme.fg)
                             .lineLimit(1)
 
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 4)
+
+                        Text(sleepBadgeText)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(sleepBadgeFg)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(sleepBadgeBg))
 
                         ZStack(alignment: keepAwake ? .trailing : .leading) {
                             Capsule()
@@ -1340,14 +1377,11 @@ struct PowerPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityLabel(prefs.t("合盖保持唤醒", "Keep Awake Closed"))
-                .accessibilityValue(keepAwake ? prefs.t("开启", "On") : prefs.t("关闭", "Off"))
+                .accessibilityValue("\(sleepBadgeText) · \(keepAwake ? prefs.t("托管开启", "Managed On") : prefs.t("托管关闭", "Managed Off"))")
 
                 InfoHintIcon(
                     id: "hint-card-clamshell",
-                    text: prefs.t(
-                        "阻断供电期间阻止合盖休眠，拔线或停用控电后自动恢复系统设置",
-                        "Prevents sleep on lid close while AC is blocked; restores automatically on unplug or restore"
-                    ),
+                    text: clamshellHintText,
                     theme: theme,
                     ui: ui
                 )

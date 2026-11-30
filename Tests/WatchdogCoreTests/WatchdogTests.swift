@@ -1702,6 +1702,28 @@ private enum WatchdogTestCases {
         ctrl.invalidateStatusCache()
         let stUnplugged = ctrl.status()
         check(!stUnplugged.isPhysicallyPluggedInHint && stUnplugged.cyclePhase == .recharging, "unplugged recharging keeps physicallyPluggedInHint false")
+
+        // 5. All 5 ClamshellSleepDisplayState & localized badge/detail combinations (EN zero-CJK + ZH).
+        var sample = stUnplugged
+        let cases: [(Bool, Bool, Bool, ClamshellSleepDisplayState, String, String)] = [
+            (true, true, true, .activeManaged, "Active · Managed", "已生效 · 本机托管"),
+            (true, false, true, .activeExternalManagedOn, "Active · External", "已生效 · 外部常驻"),
+            (true, false, false, .activeExternalUnmanaged, "Active · External", "已生效 · 外部开启"),
+            (false, false, true, .standbyManaged, "Standby · Managed", "待命 · 放电托管"),
+            (false, false, false, .offUnmanaged, "Off · Unmanaged", "未开启 · 未托管"),
+        ]
+        for (active, held, keepAwake, expected, expEn, expZh) in cases {
+            sample.sleepDisabledActive = active
+            sample.sleepGuardHeldByUs = held
+            sample.clamshellKeepAwake = keepAwake
+            check(sample.clamshellSleepDisplayState == expected, "clamshellSleepDisplayState \(expected)")
+            check(sample.localizedClamshellBadge(lang: .en) == expEn, "EN badge \(expEn)")
+            check(sample.localizedClamshellBadge(lang: .zh) == expZh, "ZH badge \(expZh)")
+            let enDetail = sample.localizedClamshellDetail(lang: .en)
+            let zhDetail = sample.localizedClamshellDetail(lang: .zh)
+            check(!enDetail.isEmpty && enDetail.unicodeScalars.allSatisfy { $0.value < 0x4E00 || $0.value > 0x9FFF }, "EN detail has zero CJK")
+            check(!zhDetail.isEmpty, "ZH detail non-empty")
+        }
     }
 }
 
