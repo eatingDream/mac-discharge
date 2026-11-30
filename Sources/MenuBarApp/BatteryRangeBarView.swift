@@ -705,7 +705,7 @@ struct BatteryRangeBarView: View {
             if isManaged {
                 switch status.cyclePhase {
                 case .recharging:
-                    if status.isCharging {
+                    if status.isEffectivelyCharging {
                         if let t = timeStr {
                             return L10n.t(lang, " · 充至 \(sMax)% 约\(t)", " · to \(sMax)% (~\(t))")
                         }
@@ -752,7 +752,7 @@ struct BatteryRangeBarView: View {
                 }
             }
 
-            if status.isCharging {
+            if status.isEffectivelyCharging {
                 if !isManaged && sNormEnabled && sNormMax < 100 {
                     if let t = timeStr {
                         return L10n.t(lang, " · 充至 \(sNormMax)% 约\(t)", " · to \(sNormMax)% (~\(t))")

@@ -1725,6 +1725,100 @@ private enum WatchdogTestCases {
             check(!zhDetail.isEmpty, "ZH detail non-empty")
         }
     }
+
+    static func manualCycleTransitionsAndEffectiveChargingSync() throws {
+        let hw = MockHardware()
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-t-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let rtStore = InMemoryRuntimeStateStore()
+        let cfg = InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 95, normalMaxBatteryPercent: 95, clamshellKeepAwake: false))
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: cfg,
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStore,
+            thermalStateProvider: { .nominal }
+        )
+        ctrl.startup()
+        _ = try ctrl.setMode(.managed)
+
+        // 1. Hit 20% floor -> cycleTransition == "hit_floor", autoRestoredReason == "low_battery_floor".
+        hw.telemetry.batteryPercent = 20
+        check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits floor at 20%")
+        check(ctrl.status().cycleTransition == "hit_floor", "records hit_floor before manual override")
+
+        // 2. Manual forceRecharge at 58% must clear stale hit_floor / hit_ceiling so UI never reports floor hit at 58%.
+        hw.telemetry.batteryPercent = 58
+        let stManualRech = try ctrl.forceRecharge()
+        check(stManualRech.controlMode == .managed && stManualRech.cyclePhase == .recharging, "forceRecharge at 58% enters recharging")
+        check(stManualRech.cycleTransition == "manual_recharge", "forceRecharge replaces hit_floor with manual_recharge")
+        check(stManualRech.autoRestoredReason == nil, "forceRecharge clears autoRestoredReason")
+
+        // 3. Hit 95% ceiling -> cycleTransition == "hit_ceiling", then manual forceDischarge at 58% clears hit_ceiling.
+        hw.telemetry.batteryPercent = 95
+        check(ctrl.reconcileTick() == .cycledToDischarge(percent: 95), "hits ceiling at 95%")
+        check(ctrl.status().cycleTransition == "hit_ceiling", "records hit_ceiling")
+        hw.telemetry.batteryPercent = 58
+        let stManualRechFromCeiling = try ctrl.forceRecharge()
+        check(stManualRechFromCeiling.cycleTransition == "manual_recharge", "forceRecharge clears hit_ceiling")
+        let stManualDis = try ctrl.forceDischarge()
+        check(stManualDis.cycleTransition == "manual_discharge", "forceDischarge sets manual_discharge")
+
+        // 4. Effective charging detection reconciles lagging AppleSmartBattery.IsCharging against live watts & control state.
+        let chargingTelem = PowerTelemetry(
+            adapterBlocked: false,
+            chargeInhibited: false,
+            batteryPercent: 58,
+            externalConnected: true,
+            rawExternalConnected: true,
+            acPresentFlag: true,
+            physicallyPluggedIn: true,
+            acPort: 1,
+            isCharging: false, // simulates 10-20s IORegistry IsCharging lag while charging at +65.4W
+            batteryWatts: 65.4,
+            adapterWatts: 78.0,
+            systemLoadWatts: 12.6
+        )
+        let stLaggingCharge = PowerStatus(
+            daemonRunning: true,
+            controlMode: .managed,
+            cyclePhase: .recharging,
+            telemetry: chargingTelem,
+            config: AppConfig(),
+            sleepDisabledActive: false,
+            sleepGuardHeldByUs: false
+        )
+        check(stLaggingCharge.isEffectivelyCharging, "batteryWatts > 0.5 while unblocked & plugged marks isEffectivelyCharging true despite IsCharging lag")
+
+        let blockedTelem = PowerTelemetry(
+            adapterBlocked: true,
+            chargeInhibited: false,
+            batteryPercent: 58,
+            externalConnected: true,
+            rawExternalConnected: true,
+            acPresentFlag: true,
+            physicallyPluggedIn: true,
+            acPort: 1,
+            isCharging: true, // simulates lagging IsCharging=true right after Discharge Now
+            batteryWatts: -12.4,
+            adapterWatts: 0.0,
+            systemLoadWatts: 12.4
+        )
+        let stLaggingDischarge = PowerStatus(
+            daemonRunning: true,
+            controlMode: .managed,
+            cyclePhase: .discharging,
+            blockRequested: true,
+            telemetry: blockedTelem,
+            config: AppConfig(),
+            sleepDisabledActive: false,
+            sleepGuardHeldByUs: false
+        )
+        check(!stLaggingDischarge.isEffectivelyCharging, "adapterBlocked or negative batteryWatts marks isEffectivelyCharging false despite IsCharging lag")
+    }
 }
 
 #if canImport(XCTest)
@@ -1752,6 +1846,7 @@ final class WatchdogTests: XCTestCase {
     func testFourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     func testBatteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     func testCrossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
+    func testManualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -1780,6 +1875,7 @@ struct WatchdogTests {
     @Test func fourModeHierarchyPhysicalFlowAndCycleTransitions() throws { try WatchdogTestCases.fourModeHierarchyPhysicalFlowAndCycleTransitions() }
     @Test func batteryHealthCalculationAndCodableBackwardsCompat() throws { try WatchdogTestCases.batteryHealthCalculationAndCodableBackwardsCompat() }
     @Test func crossModeStepperConfigAndForceRechargeFromHolding() throws { try WatchdogTestCases.crossModeStepperConfigAndForceRechargeFromHolding() }
+    @Test func manualCycleTransitionsAndEffectiveChargingSync() throws { try WatchdogTestCases.manualCycleTransitionsAndEffectiveChargingSync() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

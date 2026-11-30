@@ -880,7 +880,7 @@ public final class DischargeController {
             throw ControllerError.thermalLockout
         }
 
-        try enterDischargingLocked(telem: telem)
+        try enterDischargingLocked(telem: telem, transition: "manual_discharge")
         let st = buildStatusLocked(daemonRunning: true)
         updateCachedStatus(st, valid: true)
         return st
@@ -927,6 +927,7 @@ public final class DischargeController {
         normalCeilingActive = false
         controlOff = false
         clearAutoRestoreRecordLocked()
+        cycleTransition = "manual_recharge"
 
         if needsRestore {
             pendingRestore = true
@@ -1711,7 +1712,7 @@ public final class DischargeController {
         }
     }
 
-    private func enterDischargingLocked(telem: PowerTelemetry) throws {
+    private func enterDischargingLocked(telem: PowerTelemetry, transition: String? = nil) throws {
         normalCeilingActive = false
         if telem.chargeInhibited {
             do {
@@ -1759,6 +1760,7 @@ public final class DischargeController {
             controlOff = false
             pendingRestore = false
             clearAutoRestoreRecordLocked()
+            cycleTransition = transition
             persistRuntimeStateLocked()
             bumpRevLocked()
             return
@@ -1838,6 +1840,7 @@ public final class DischargeController {
         controlOff = false
         pendingRestore = false
         clearAutoRestoreRecordLocked()
+        cycleTransition = transition
         persistRuntimeStateLocked()
         bumpRevLocked()
     }
@@ -2161,6 +2164,7 @@ public final class DischargeController {
             } else {
                 normalCeilingActive = false
                 controlOff = false
+                cycleTransition = nil
                 let needsRestore = telem.adapterBlocked || telem.chargeInhibited || sleepGuard.isHeld || sleepGuard.hasPendingSnapshot
                 if needsRestore {
                     enterPendingRestoreLocked(
@@ -2501,6 +2505,7 @@ public final class DischargeController {
                 if config.maxBatteryPercent >= 100 {
                     clearAutoRestoreRecordLocked()
                     cyclePhase = .holding
+                    cycleTransition = nil
                     persistRuntimeStateLocked()
                     bumpRevLocked()
                     return .holdingCeilingFull
@@ -2522,6 +2527,7 @@ public final class DischargeController {
                         }
                     }
                     cyclePhase = .holding
+                    cycleTransition = nil
                     persistRuntimeStateLocked()
                     bumpRevLocked()
                     return .holdingCeilingPassthrough

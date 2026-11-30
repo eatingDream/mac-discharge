@@ -621,11 +621,18 @@ public struct PowerStatus: Codable, Equatable {
         return .full
     }
 
+    public var isEffectivelyCharging: Bool {
+        if adapterBlocked || chargeInhibited || !isPhysicallyPluggedInHint || batteryWatts < -0.5 {
+            return false
+        }
+        return isCharging || batteryWatts > 0.5
+    }
+
     public var physicalPowerFlow: PhysicalPowerFlow {
         if adapterBlocked || batteryWatts <= -0.05 {
             return .dischargingOrBlocked
         }
-        if isCharging || (isPhysicallyPluggedInHint && !(controlMode == .managed && cyclePhase == .discharging)) {
+        if isEffectivelyCharging || (isPhysicallyPluggedInHint && !(controlMode == .managed && cyclePhase == .discharging)) {
             return .chargingOrHoldingAC
         }
         return .dischargingOrBlocked

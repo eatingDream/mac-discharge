@@ -62,7 +62,7 @@ func resolveStatusBadge(_ status: PowerStatus?, theme: ThemePalette, lang: Resol
     case .full:
         let label: String
         if plugged {
-            if st.isCharging {
+            if st.isEffectivelyCharging {
                 label = L10n.t(lang, "充满 100% · 充电中", "Full 100% · Charging")
             } else if st.batteryPercent >= 100 {
                 label = L10n.t(lang, "已充满 100%", "Full 100%")
@@ -92,7 +92,7 @@ func resolveStatusBadge(_ status: PowerStatus?, theme: ThemePalette, lang: Resol
                 label = L10n.t(lang, "充电上限 · \(st.normalMaxBatteryPercent)%", "Limit · \(st.normalMaxBatteryPercent)%")
             }
         } else if plugged {
-            label = st.isCharging
+            label = st.isEffectivelyCharging
                 ? L10n.t(lang, "充至上限 \(st.normalMaxBatteryPercent)%", "Charging → \(st.normalMaxBatteryPercent)%")
                 : L10n.t(lang, "上限待命 · \(st.normalMaxBatteryPercent)%", "Limit · \(st.normalMaxBatteryPercent)%")
         } else {
@@ -130,7 +130,7 @@ func resolveStatusBadge(_ status: PowerStatus?, theme: ThemePalette, lang: Resol
         case .recharging:
             let label: String
             if plugged {
-                label = st.isCharging
+                label = st.isEffectivelyCharging
                     ? L10n.t(lang, "回充中 → \(st.maxBatteryPercent)%", "Recharging → \(st.maxBatteryPercent)%")
                     : L10n.t(lang, "待回充 → \(st.maxBatteryPercent)%", "Waiting → \(st.maxBatteryPercent)%")
             } else {
@@ -173,7 +173,7 @@ func resolveStatusBadge(_ status: PowerStatus?, theme: ThemePalette, lang: Resol
 
         case .idle:
             let label = plugged
-                ? (st.isCharging ? L10n.t(lang, "充电中", "Charging") : L10n.t(lang, "外电直通", "On AC"))
+                ? (st.isEffectivelyCharging ? L10n.t(lang, "充电中", "Charging") : L10n.t(lang, "外电直通", "On AC"))
                 : L10n.t(lang, "电池供电", "On Battery")
             return StatusDisplayBadge(
                 label: label,
@@ -612,7 +612,7 @@ struct PowerPanelView: View {
             case .discharging:
                 return "bolt.slash.fill"
             case .recharging:
-                return st.isCharging ? "bolt.fill" : "arrow.triangle.2.circlepath"
+                return st.isEffectivelyCharging ? "bolt.fill" : "arrow.triangle.2.circlepath"
             case .holding:
                 if st.chargeInhibited { return "pause.circle.fill" }
                 return st.isPhysicallyPluggedInHint ? "powerplug.fill" : "battery.100"
@@ -623,7 +623,7 @@ struct PowerPanelView: View {
             if st.chargeInhibited { return "pause.circle.fill" }
             if st.adapterBlocked { return "bolt.slash.fill" }
         }
-        if st.isCharging { return "bolt.fill" }
+        if st.isEffectivelyCharging { return "bolt.fill" }
         return "powerplug.fill"
     }
 
@@ -656,7 +656,7 @@ struct PowerPanelView: View {
             switch reason {
             case "low_battery_floor":
                 if st.controlMode == .managed && st.cyclePhase == .recharging {
-                    if st.isPhysicallyPluggedInHint && st.isCharging {
+                    if st.isPhysicallyPluggedInHint && st.isEffectivelyCharging {
                         return prefs.t("区间循环中 · 触达 \(pct)% 下限，正在回充至 \(st.maxBatteryPercent)%", "Cycling · Hit \(pct)% floor, recharging to \(st.maxBatteryPercent)%")
                     }
                     if st.isPhysicallyPluggedInHint {
@@ -1931,7 +1931,7 @@ struct PowerPanelView: View {
             if st.cycleTransition == "hit_floor" || st.autoRestoredReason == "low_battery_floor" {
                 let floorPct = st.autoRestoredAtPercent ?? st.minBatteryPercent
                 let text: String
-                if st.isPhysicallyPluggedInHint && st.isCharging {
+                if st.isPhysicallyPluggedInHint && st.isEffectivelyCharging {
                     text = prefs.t(
                         "区间循环中 · 触达 \(floorPct)% 下限，正在回充至 \(st.maxBatteryPercent)%",
                         "Cycling · Hit \(floorPct)% floor, recharging to \(st.maxBatteryPercent)%"
