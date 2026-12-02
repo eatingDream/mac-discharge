@@ -2422,6 +2422,659 @@ private enum WatchdogTestCases {
             "respawned v2.5.0 daemon seamlessly resumes active managed discharge without power blip"
         )
     }
+
+    private static func makeInteractiveSmokeDaemonServer(
+        controller: DischargeController,
+        socketPath: String,
+        allowlistPath: String
+    ) throws -> IPCServer {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
+            throw NSError(domain: "WatchdogTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "socketpair failed"])
+        }
+        defer {
+            Darwin.close(pair[0])
+            Darwin.close(pair[1])
+        }
+        guard let selfCDHash = PeerCodeSignInspector.copyPeerCDHash(socketFD: pair[0]),
+              (40...64).contains(selfCDHash.count) else {
+            throw NSError(domain: "WatchdogTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "failed to extract live peer CDHash"])
+        }
+        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [selfCDHash])).write(
+            to: URL(fileURLWithPath: allowlistPath),
+            options: .atomic
+        )
+
+        let authorizer = CDHashPeerAuthorizer(allowlistPath: allowlistPath, requireRootOwnedFile: false)
+        let myUID = geteuid()
+        let consoleUID: uid_t = (myUID >= 500) ? myUID : 501
+
+        return IPCServer(
+            socketPath: socketPath,
+            authorizer: authorizer,
+            consoleUIDProvider: { consoleUID }
+        ) { req, _ in
+            switch req.command {
+            case "hello", "ping":
+                return IPCResponse(ok: true, message: "pong", handshake: controller.handshake())
+            case "status":
+                return IPCResponse(ok: true, handshake: controller.handshake(), status: controller.status(daemonRunning: true))
+            case "set_mode":
+                guard let mode = req.controlMode else {
+                    return IPCResponse(
+                        ok: false,
+                        errorCode: IPCErrorCode.missingParameter,
+                        error: "Missing required 'controlMode' parameter.",
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+                do {
+                    let st = try controller.setMode(
+                        mode,
+                        overrideMinPercent: req.minBatteryPercent,
+                        overrideMaxPercent: req.maxBatteryPercent,
+                        overrideNormalMaxPercent: req.normalMaxBatteryPercent,
+                        overrideNormalCeilingEnabled: req.normalCeilingEnabled,
+                        overrideClamshell: req.clamshellKeepAwake,
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            case "set_config":
+                do {
+                    let st = try controller.updateConfig(
+                        minBatteryPercent: req.minBatteryPercent,
+                        maxBatteryPercent: req.maxBatteryPercent,
+                        normalMaxBatteryPercent: req.normalMaxBatteryPercent,
+                        normalCeilingEnabled: req.normalCeilingEnabled,
+                        clamshellKeepAwake: req.clamshellKeepAwake,
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            case "force_discharge":
+                do {
+                    let st = try controller.forceDischarge(
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            case "force_recharge":
+                do {
+                    let st = try controller.forceRecharge(
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            case "set_enabled":
+                guard let enabled = req.enabled else {
+                    return IPCResponse(
+                        ok: false,
+                        errorCode: IPCErrorCode.missingParameter,
+                        error: "Missing required 'enabled' parameter.",
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+                do {
+                    let st = try controller.setEnabled(
+                        enabled,
+                        overrideMinPercent: req.minBatteryPercent,
+                        overrideMaxPercent: req.maxBatteryPercent,
+                        overrideClamshell: req.clamshellKeepAwake,
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            case "toggle":
+                do {
+                    let st = try controller.toggle(
+                        expectedInstanceId: req.expectedInstanceId,
+                        expectedStateRev: req.expectedStateRev
+                    )
+                    return IPCResponse(ok: true, handshake: controller.handshake(), status: st)
+                } catch {
+                    return makeIPCErrorResponse(
+                        error: error,
+                        handshake: controller.handshake(),
+                        status: controller.status(daemonRunning: true)
+                    )
+                }
+            default:
+                return IPCResponse(
+                    ok: false,
+                    errorCode: IPCErrorCode.unknownCommand,
+                    error: "Unsupported command: \(req.command)",
+                    handshake: controller.handshake(),
+                    status: controller.status(daemonRunning: true)
+                )
+            }
+        }
+    }
+
+    static func uiDaemonInteractiveSmokeLifecycle() throws {
+        let hw = MockHardware()
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.batteryPercent = 75
+        hw.telemetry.batteryTempC = 30.0
+        hw.telemetry.batteryWatts = 30.0
+        hw.telemetry.adapterWatts = 45.0
+        hw.telemetry.systemLoadWatts = 15.0
+
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-smoke-sg-\(UUID().uuidString).json"
+        let allowPath = NSTemporaryDirectory() + "md-smoke-allow-\(UUID().uuidString).json"
+        let sockPath = "/tmp/md-smoke-\(UUID().uuidString.prefix(8)).sock"
+        defer {
+            try? FileManager.default.removeItem(atPath: snap)
+            try? FileManager.default.removeItem(atPath: allowPath)
+            unlink(sockPath)
+        }
+
+        var currentThermal: ProcessInfo.ThermalState = .nominal
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(
+                minBatteryPercent: 20,
+                maxBatteryPercent: 80,
+                normalMaxBatteryPercent: 90,
+                clamshellKeepAwake: true
+            )),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            daemonBuildId: BuildVersion.version,
+            daemonSourceHash: BuildVersion.version,
+            instanceId: "smoke-inst-1",
+            thermalStateProvider: { currentThermal }
+        )
+        ctrl.startup()
+
+        let server = try makeInteractiveSmokeDaemonServer(
+            controller: ctrl,
+            socketPath: sockPath,
+            allowlistPath: allowPath
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let client = IPCClient(socketPath: sockPath, keepAlive: true, expectedServerUID: geteuid())
+        defer { client.close() }
+
+        func assertMatchesDaemon(_ uiStatus: PowerStatus, label: String) {
+            let daemonStatus = ctrl.status(daemonRunning: true)
+            check(uiStatus.apiVersion == 2 && uiStatus.instanceId == "smoke-inst-1", "\(label): v2 handshake metadata matches")
+            check(uiStatus.displayControlMode == daemonStatus.displayControlMode, "\(label): displayControlMode matches daemon")
+            check(uiStatus.controlMode == daemonStatus.controlMode, "\(label): controlMode matches daemon")
+            check(uiStatus.cyclePhase == daemonStatus.cyclePhase, "\(label): cyclePhase matches daemon")
+            check(uiStatus.physicalPowerFlow == daemonStatus.physicalPowerFlow, "\(label): physicalPowerFlow matches daemon")
+            check(uiStatus.isEffectivelyCharging == daemonStatus.isEffectivelyCharging, "\(label): chargingEnabled matches daemon")
+            check(uiStatus.adapterBlocked == daemonStatus.adapterBlocked && uiStatus.adapterBlocked == hw.telemetry.adapterBlocked, "\(label): acBlocked matches daemon & hardware")
+            check(uiStatus.chargeInhibited == daemonStatus.chargeInhibited && uiStatus.chargeInhibited == hw.telemetry.chargeInhibited, "\(label): chargeInhibited matches daemon & hardware")
+            check(uiStatus.maxBatteryPercent - uiStatus.minBatteryPercent >= 20, "\(label): range invariant max - min >= 20 holds")
+            check(uiStatus.clamshellSleepDisplayState == daemonStatus.clamshellSleepDisplayState, "\(label): clamshellSleepDisplayState matches daemon")
+            check(uiStatus.autoRestoredReason == daemonStatus.autoRestoredReason, "\(label): autoRestoredReason matches daemon")
+        }
+
+        // 1. Handshake + initial Normal Ceiling charging state
+        let hs = try client.hello()
+        check(hs.apiVersion == 2 && hs.keepAlive == true && hs.instanceId == "smoke-inst-1", "persistent UI client negotiated v2 keep-alive")
+
+        let initResp = try client.send(IPCRequest(command: "status"))
+        guard initResp.ok, let stInit = initResp.status else {
+            check(false, "initial status must succeed")
+            return
+        }
+        assertMatchesDaemon(stInit, label: "normal-ceiling-charging")
+        check(
+            stInit.displayControlMode == .normalCeiling
+                && stInit.cyclePhase == .idle
+                && stInit.normalCeilingEnabled
+                && !stInit.normalCeilingActive
+                && stInit.isEffectivelyCharging
+                && !stInit.adapterBlocked
+                && stInit.physicalPowerFlow == .chargingOrHoldingAC
+                && stInit.clamshellSleepDisplayState == .standbyManaged,
+            "initial normal ceiling charging reflects AC green flow and standby clamshell"
+        )
+
+        func fetchLiveStatus(_ label: String) throws -> PowerStatus {
+            let resp = try client.send(IPCRequest(command: "status"))
+            guard resp.ok, let st = resp.status else {
+                throw NSError(domain: "WatchdogTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "status failed at \(label): \(resp.error ?? "nil")"])
+            }
+            return st
+        }
+
+        // Normal ceiling reaches 90% -> passthrough AC hold (chargeInhibited=true, chargingEnabled=false, green AC flow)
+        hw.telemetry.batteryPercent = 90
+        hw.telemetry.batteryWatts = 0.0
+        check(ctrl.reconcileTick() == .normalCeilingHoldingPassthrough, "normal ceiling engages passthrough hold at 90%")
+        let stNormHold = try fetchLiveStatus("normal-ceiling-holding")
+        assertMatchesDaemon(stNormHold, label: "normal-ceiling-holding")
+        check(
+            stNormHold.displayControlMode == .normalCeiling
+                && stNormHold.normalCeilingActive
+                && stNormHold.chargeInhibited
+                && !stNormHold.adapterBlocked
+                && !stNormHold.isEffectivelyCharging
+                && stNormHold.physicalPowerFlow == .chargingOrHoldingAC,
+            "normal ceiling passthrough hold reflects AC hold with charging inhibited"
+        )
+
+        // Interactive set_config updates normalMax from 90% -> 85% with optimistic concurrency
+        let setCapResp = try client.send(IPCRequest(
+            command: "set_config",
+            normalMaxBatteryPercent: 85,
+            expectedInstanceId: stNormHold.instanceId,
+            expectedStateRev: stNormHold.stateRev
+        ))
+        guard setCapResp.ok, let stCap85 = setCapResp.status else {
+            check(false, "set_config normalMax=85 must succeed")
+            return
+        }
+        assertMatchesDaemon(stCap85, label: "normal-ceiling-updated-85")
+        check(stCap85.normalMaxBatteryPercent == 85 && stCap85.stateRev > stNormHold.stateRev, "normalMax updated to 85% and stateRev incremented")
+
+        // Stale stateRev rejected cleanly with localized EN/ZH messages
+        let staleResp = try client.send(IPCRequest(
+            command: "set_mode",
+            controlMode: .managed,
+            expectedInstanceId: stNormHold.instanceId,
+            expectedStateRev: stNormHold.stateRev
+        ))
+        check(!staleResp.ok && staleResp.errorCode == IPCErrorCode.staleStateRevision, "stale stateRev rejected over IPC")
+        let staleEN = localizedErrorMessage(code: staleResp.errorCode, fallback: staleResp.error, lang: .en)
+        let staleZH = localizedErrorMessage(code: staleResp.errorCode, fallback: staleResp.error, lang: .zh)
+        check(!staleEN.isEmpty && !hasCJK(staleEN) && hasCJK(staleZH), "stale revision error localizes cleanly in EN and ZH")
+
+        // 2. Interactive switch to Range Cycling -> Discharging
+        hw.telemetry.batteryPercent = 70
+        ctrl.invalidateStatusCache()
+        let preManaged = try fetchLiveStatus("pre-managed")
+        let managedResp = try client.send(IPCRequest(
+            command: "set_mode",
+            controlMode: .managed,
+            expectedInstanceId: preManaged.instanceId,
+            expectedStateRev: preManaged.stateRev
+        ))
+        guard managedResp.ok, let stDis = managedResp.status else {
+            check(false, "set_mode(.managed) must succeed")
+            return
+        }
+        assertMatchesDaemon(stDis, label: "managed-discharging")
+        check(
+            stDis.displayControlMode == .managed
+                && stDis.cyclePhase == .discharging
+                && stDis.adapterBlocked
+                && !stDis.chargeInhibited
+                && !stDis.isEffectivelyCharging
+                && stDis.physicalPowerFlow == .dischargingOrBlocked
+                && stDis.sleepDisabledActive
+                && stDis.sleepGuardHeldByUs
+                && stDis.clamshellSleepDisplayState == .activeManaged,
+            "managed discharging blocks AC, engages SleepGuard, and reports dischargingOrBlocked"
+        )
+
+        // 3. Floor hit -> Recharging -> Ceiling hit -> Holding -> manual force_recharge -> manual force_discharge
+        hw.telemetry.batteryPercent = 20
+        check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits 20% floor")
+        let stFloor = try fetchLiveStatus("managed-recharging-floor")
+        assertMatchesDaemon(stFloor, label: "managed-recharging-floor")
+        check(
+            stFloor.cyclePhase == .recharging
+                && !stFloor.adapterBlocked
+                && stFloor.isEffectivelyCharging
+                && stFloor.physicalPowerFlow == .chargingOrHoldingAC
+                && stFloor.cycleTransition == "hit_floor"
+                && stFloor.autoRestoredReason == "low_battery_floor"
+                && !stFloor.sleepGuardHeldByUs
+                && stFloor.clamshellSleepDisplayState == .standbyManaged,
+            "floor hit transitions to recharging, restores AC, and releases SleepGuard"
+        )
+
+        hw.telemetry.batteryPercent = 80
+        hw.telemetry.batteryWatts = 0.0
+        check(ctrl.reconcileTick() == .holdingCeilingPassthrough, "reaches 80% ceiling and enters holding")
+        let stHold = try fetchLiveStatus("managed-holding-ceiling")
+        assertMatchesDaemon(stHold, label: "managed-holding-ceiling")
+        check(
+            stHold.cyclePhase == .holding
+                && stHold.chargeInhibited
+                && !stHold.adapterBlocked
+                && !stHold.isEffectivelyCharging
+                && stHold.physicalPowerFlow == .chargingOrHoldingAC
+                && stHold.ceilingMode == "passthrough",
+            "ceiling holding inhibits charging while keeping AC passthrough green flow"
+        )
+
+        // Drop below ceiling and invoke interactive force_recharge over IPC
+        hw.telemetry.batteryPercent = 65
+        hw.telemetry.batteryWatts = 30.0
+        ctrl.invalidateStatusCache()
+        let preRech = try fetchLiveStatus("pre-manual-recharge")
+        let rechResp = try client.send(IPCRequest(
+            command: "force_recharge",
+            expectedInstanceId: preRech.instanceId,
+            expectedStateRev: preRech.stateRev
+        ))
+        guard rechResp.ok, let stManualRech = rechResp.status else {
+            check(false, "force_recharge from holding must succeed")
+            return
+        }
+        assertMatchesDaemon(stManualRech, label: "managed-manual-recharge")
+        check(
+            stManualRech.cyclePhase == .recharging
+                && !stManualRech.chargeInhibited
+                && !stManualRech.adapterBlocked
+                && stManualRech.isEffectivelyCharging
+                && stManualRech.physicalPowerFlow == .chargingOrHoldingAC
+                && stManualRech.cycleTransition == "manual_recharge"
+                && stManualRech.autoRestoredReason == nil,
+            "interactive force_recharge clears charge inhibit and records manual_recharge"
+        )
+
+        // Invoke interactive force_discharge over IPC
+        let disResp = try client.send(IPCRequest(
+            command: "force_discharge",
+            expectedInstanceId: stManualRech.instanceId,
+            expectedStateRev: stManualRech.stateRev
+        ))
+        guard disResp.ok, let stManualDis = disResp.status else {
+            check(false, "force_discharge must succeed")
+            return
+        }
+        assertMatchesDaemon(stManualDis, label: "managed-manual-discharge")
+        check(
+            stManualDis.cyclePhase == .discharging
+                && stManualDis.adapterBlocked
+                && !stManualDis.isEffectivelyCharging
+                && stManualDis.physicalPowerFlow == .dischargingOrBlocked
+                && stManualDis.cycleTransition == "manual_discharge",
+            "interactive force_discharge blocks AC and records manual_discharge"
+        )
+
+        // 4. Thermal cutoff (>= 45°C) + interactive lockout error reflection at 43°C
+        hw.telemetry.batteryTempC = 45.5
+        check(ctrl.reconcileTick() == .autoRestoredThermalSafety, "45.5°C triggers thermal safety cutoff")
+        let stThermal = try fetchLiveStatus("thermal-cutoff")
+        assertMatchesDaemon(stThermal, label: "thermal-cutoff")
+        check(
+            stThermal.cyclePhase == .recharging
+                && !stThermal.adapterBlocked
+                && !stThermal.chargeInhibited
+                && !stThermal.sleepDisabledActive
+                && !stThermal.sleepGuardHeldByUs
+                && stThermal.isEffectivelyCharging
+                && stThermal.physicalPowerFlow == .chargingOrHoldingAC
+                && stThermal.autoRestoredReason == "thermal_safety",
+            "thermal cutoff unblocks AC, releases SleepGuard, and publishes autoRestoredReason=thermal_safety"
+        )
+
+        hw.telemetry.batteryTempC = 43.0
+        let lockedResp = try client.send(IPCRequest(
+            command: "force_discharge",
+            expectedInstanceId: stThermal.instanceId,
+            expectedStateRev: stThermal.stateRev
+        ))
+        check(!lockedResp.ok && lockedResp.errorCode == IPCErrorCode.thermalLockout, "force_discharge during 43°C thermal hysteresis returns thermal_lockout")
+        let thermalEN = localizedErrorMessage(code: lockedResp.errorCode, fallback: lockedResp.error, lang: .en)
+        let thermalZH = localizedErrorMessage(code: lockedResp.errorCode, fallback: lockedResp.error, lang: .zh)
+        check(!thermalEN.isEmpty && !hasCJK(thermalEN) && thermalEN.contains("41°C"), "thermal_lockout EN text is clean and cites 41°C threshold")
+        check(hasCJK(thermalZH) && thermalZH.contains("41°C"), "thermal_lockout ZH text is localized and cites 41°C threshold")
+        check(!hw.telemetry.adapterBlocked, "rejected force_discharge leaves AC unblocked")
+
+        // 5. Cool-down recovery (2 consecutive <= 41°C samples) + verify lockout cleared + interactive Restore (Off -> Full -> Normal Ceiling)
+        hw.telemetry.batteryTempC = 39.5
+        currentThermal = .nominal
+        _ = ctrl.reconcileTick()
+        _ = ctrl.reconcileTick()
+        let postCool = try fetchLiveStatus("post-cooldown")
+        let unlockedResp = try client.send(IPCRequest(
+            command: "force_discharge",
+            expectedInstanceId: postCool.instanceId,
+            expectedStateRev: postCool.stateRev
+        ))
+        guard unlockedResp.ok, let stUnlocked = unlockedResp.status else {
+            check(false, "force_discharge after 2 cool-down samples must succeed once thermal lockout clears")
+            return
+        }
+        check(stUnlocked.cyclePhase == .discharging && stUnlocked.adapterBlocked, "cool-down cleared thermal lockout and resumed discharging")
+
+        let offResp = try client.send(IPCRequest(
+            command: "set_enabled",
+            enabled: false,
+            expectedInstanceId: stUnlocked.instanceId,
+            expectedStateRev: stUnlocked.stateRev
+        ))
+        guard offResp.ok, let stOff = offResp.status else {
+            check(false, "set_enabled(false) restore must succeed")
+            return
+        }
+        assertMatchesDaemon(stOff, label: "restored-off")
+        check(
+            stOff.displayControlMode == .off
+                && stOff.controlOff
+                && stOff.controlMode == .normal
+                && stOff.cyclePhase == .idle
+                && !stOff.normalCeilingEnabled
+                && !stOff.normalCeilingActive
+                && !stOff.adapterBlocked
+                && !stOff.chargeInhibited
+                && !stOff.sleepGuardHeldByUs
+                && stOff.isEffectivelyCharging
+                && stOff.physicalPowerFlow == .chargingOrHoldingAC,
+            "interactive restore returns to system default charging (.off)"
+        )
+
+        let fullResp = try client.send(IPCRequest(
+            command: "set_mode",
+            controlMode: .normal,
+            normalCeilingEnabled: false,
+            expectedInstanceId: stOff.instanceId,
+            expectedStateRev: stOff.stateRev
+        ))
+        guard fullResp.ok, let stFull = fullResp.status else {
+            check(false, "set_mode(.normal, ceiling=false) must enter .full")
+            return
+        }
+        assertMatchesDaemon(stFull, label: "restored-full")
+        check(stFull.displayControlMode == .full && !stFull.controlOff && !stFull.normalCeilingEnabled, "switched cleanly from .off to .full")
+
+        let reCeilingResp = try client.send(IPCRequest(
+            command: "set_mode",
+            controlMode: .normal,
+            normalCeilingEnabled: true,
+            expectedInstanceId: stFull.instanceId,
+            expectedStateRev: stFull.stateRev
+        ))
+        guard reCeilingResp.ok, let stReCeiling = reCeilingResp.status else {
+            check(false, "set_mode(.normal, ceiling=true) must re-enter .normalCeiling")
+            return
+        }
+        assertMatchesDaemon(stReCeiling, label: "re-enabled-normal-ceiling")
+        check(stReCeiling.displayControlMode == .normalCeiling && stReCeiling.normalMaxBatteryPercent == 85, "re-enabling Charge Limit restores saved 85% limit")
+    }
+
+    static func uiStateReflectionContractAndRangeValidation() throws {
+        let hw = MockHardware()
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.chargeInhibitKey = "CHTE"
+        hw.telemetry.batteryPercent = 60
+        hw.telemetry.batteryWatts = 24.0
+
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-ui-sg-\(UUID().uuidString).json"
+        let allowPath = NSTemporaryDirectory() + "md-ui-allow-\(UUID().uuidString).json"
+        let sockPath = "/tmp/md-ui-\(UUID().uuidString.prefix(8)).sock"
+        defer {
+            try? FileManager.default.removeItem(atPath: snap)
+            try? FileManager.default.removeItem(atPath: allowPath)
+            unlink(sockPath)
+        }
+
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap),
+            configStore: InMemoryConfigStore(AppConfig(
+                minBatteryPercent: 20,
+                maxBatteryPercent: 80,
+                normalMaxBatteryPercent: 90,
+                clamshellKeepAwake: false
+            )),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            instanceId: "ui-contract-1",
+            thermalStateProvider: { .nominal }
+        )
+        ctrl.startup()
+
+        let server = try makeInteractiveSmokeDaemonServer(
+            controller: ctrl,
+            socketPath: sockPath,
+            allowlistPath: allowPath
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let client = IPCClient(socketPath: sockPath, keepAlive: true, expectedServerUID: geteuid())
+        defer { client.close() }
+
+        // 1. Invalid range inputs rejected over live IPC with localized EN (zero CJK) & ZH messages and zero daemon drift
+        let invalidRanges: [(Int, Int, String)] = [
+            (65, 80, "gap 15 < 20"),
+            (5, 50, "min 5 < 10"),
+            (81, 100, "min 81 > 80"),
+            (10, 29, "max 29 < 30"),
+            (40, 59, "gap 19 < 20")
+        ]
+        for (minP, maxP, reason) in invalidRanges {
+            check(!AppConfig.isValidRange(min: minP, max: maxP), "AppConfig.isValidRange rejects \(reason)")
+            let resp = try client.send(IPCRequest(
+                command: "set_config",
+                minBatteryPercent: minP,
+                maxBatteryPercent: maxP
+            ))
+            check(!resp.ok && resp.errorCode == IPCErrorCode.invalidBatteryRange, "IPC set_config rejects \(reason)")
+            let en = localizedErrorMessage(code: resp.errorCode, fallback: resp.error, lang: .en)
+            let zh = localizedErrorMessage(code: resp.errorCode, fallback: resp.error, lang: .zh)
+            check(!en.isEmpty && !hasCJK(en) && hasCJK(zh), "invalid_battery_range localizes cleanly for \(reason)")
+            let st = ctrl.status()
+            check(st.minBatteryPercent == 20 && st.maxBatteryPercent == 80, "daemon config unchanged after rejected \(reason)")
+        }
+
+        // 2. Boundary valid range inputs accepted over live IPC and always preserve max - min >= 20
+        for (minP, maxP) in [(10, 30), (60, 80), (80, 100), (25, 85)] {
+            check(AppConfig.isValidRange(min: minP, max: maxP), "AppConfig.isValidRange accepts [\(minP), \(maxP)]")
+            let resp = try client.send(IPCRequest(
+                command: "set_config",
+                minBatteryPercent: minP,
+                maxBatteryPercent: maxP
+            ))
+            guard resp.ok, let st = resp.status else {
+                check(false, "IPC set_config must accept [\(minP), \(maxP)]")
+                return
+            }
+            check(st.minBatteryPercent == minP && st.maxBatteryPercent == maxP && st.maxBatteryPercent - st.minBatteryPercent >= 20, "IPC persisted valid bounds [\(minP), \(maxP)]")
+        }
+
+        // 3. Normal charge limit boundary validation (50..100; 100 disables ceiling -> .full)
+        for badCap in [0, 49, 101] {
+            check(!AppConfig.isValidNormalMaxPercent(badCap), "AppConfig rejects normalMax=\(badCap)")
+            let resp = try client.send(IPCRequest(command: "set_config", normalMaxBatteryPercent: badCap))
+            check(!resp.ok && resp.errorCode == IPCErrorCode.invalidNormalMaxPercent, "IPC rejects normalMax=\(badCap)")
+            let en = localizedErrorMessage(code: resp.errorCode, fallback: resp.error, lang: .en)
+            check(!en.isEmpty && !hasCJK(en), "invalid_normal_max_percent EN text has zero CJK")
+        }
+        let cap50 = try client.send(IPCRequest(command: "set_config", normalMaxBatteryPercent: 50))
+        check(cap50.ok && cap50.status?.normalMaxBatteryPercent == 50 && cap50.status?.displayControlMode == .normalCeiling, "normalMax=50 enters .normalCeiling")
+        let cap100 = try client.send(IPCRequest(command: "set_config", normalMaxBatteryPercent: 100))
+        check(cap100.ok && cap100.status?.normalMaxBatteryPercent == 100 && cap100.status?.displayControlMode == .full && cap100.status?.normalCeilingEnabled == false, "normalMax=100 transitions to .full")
+
+        // 4. Plugged vs Unplugged UI reflection contract across normal/full/off and JSON wire round-trip
+        hw.telemetry.externalConnected = false
+        hw.telemetry.rawExternalConnected = false
+        hw.telemetry.acPresentFlag = false
+        hw.telemetry.physicallyPluggedIn = false
+        hw.telemetry.acPort = -1
+        hw.telemetry.isCharging = false
+        hw.telemetry.adapterWatts = 0.0
+        hw.telemetry.batteryWatts = -14.0
+        ctrl.invalidateStatusCache()
+
+        let stUnpluggedFull = try client.send(IPCRequest(command: "status")).status!
+        check(
+            stUnpluggedFull.displayControlMode == .full
+                && !stUnpluggedFull.isPhysicallyPluggedInHint
+                && !stUnpluggedFull.isEffectivelyCharging
+                && !stUnpluggedFull.adapterBlocked
+                && stUnpluggedFull.physicalPowerFlow == .dischargingOrBlocked,
+            "unplugged .full reflects battery drain (not plugged, not charging, dischargingOrBlocked)"
+        )
+
+        let stUnpluggedLimit = try client.send(IPCRequest(
+            command: "set_mode",
+            controlMode: .normal,
+            normalMaxBatteryPercent: 80,
+            normalCeilingEnabled: true
+        )).status!
+        check(
+            stUnpluggedLimit.displayControlMode == .normalCeiling
+                && !stUnpluggedLimit.isPhysicallyPluggedInHint
+                && !stUnpluggedLimit.isEffectivelyCharging
+                && stUnpluggedLimit.physicalPowerFlow == .dischargingOrBlocked,
+            "unplugged .normalCeiling reflects battery drain without AC plug hint"
+        )
+
+        let stUnpluggedOff = try client.send(IPCRequest(command: "set_enabled", enabled: false)).status!
+        check(
+            stUnpluggedOff.displayControlMode == .off
+                && !stUnpluggedOff.isPhysicallyPluggedInHint
+                && !stUnpluggedOff.isEffectivelyCharging
+                && stUnpluggedOff.physicalPowerFlow == .dischargingOrBlocked,
+            "unplugged .off reflects battery drain without AC plug hint"
+        )
+
+        let wireRoundTrip = try JSONDecoder().decode(PowerStatus.self, from: JSONEncoder().encode(stUnpluggedLimit))
+        check(wireRoundTrip == stUnpluggedLimit, "PowerStatus JSON wire round-trip preserves all UI-bound fields identically")
+    }
 }
 
 #if canImport(XCTest)
@@ -2453,6 +3106,8 @@ final class WatchdogTests: XCTestCase {
     func testFileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
     func testApplyUpgradeAuthorizationWireAndFallbackDetection() throws { try WatchdogTestCases.applyUpgradeAuthorizationWireAndFallbackDetection() }
     func testDaemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
+    func testUIDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
+    func testUIStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -2485,6 +3140,8 @@ struct WatchdogTests {
     @Test func fileStoresRoundTripPermissionsAndSymlinkRejection() throws { try WatchdogTestCases.fileStoresRoundTripPermissionsAndSymlinkRejection() }
     @Test func applyUpgradeAuthorizationWireAndFallbackDetection() throws { try WatchdogTestCases.applyUpgradeAuthorizationWireAndFallbackDetection() }
     @Test func daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
+    @Test func uiDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
+    @Test func uiStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

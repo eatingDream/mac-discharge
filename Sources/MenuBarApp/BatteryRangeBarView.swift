@@ -49,6 +49,7 @@ final class RangeCtl: ObservableObject {
     private var hoveringBar: Bool = false
     private var awaitingMidpointDirection: Bool = false
     private var dragStartX: CGFloat = 0
+    private var suppressedDragStartX: CGFloat? = nil
     private var lastDetent: Int? = nil
     private var wasAtClamp: Bool = false
 
@@ -70,7 +71,8 @@ final class RangeCtl: ObservableObject {
         popCursorIfNeeded()
     }
 
-    func cancelDrag() {
+    func cancelDrag(suppressGesture: Bool = false) {
+        suppressedDragStartX = (suppressGesture && phase == .dragging) ? dragStartX : nil
         seq += 1
         commitTimeoutWorkItem?.cancel()
         commitTimeoutWorkItem = nil
@@ -188,6 +190,12 @@ final class RangeCtl: ObservableObject {
         status: PowerStatus,
         optionHeld: Bool
     ) {
+        if let suppressed = suppressedDragStartX {
+            if abs(startX - suppressed) < 0.5 {
+                return
+            }
+            suppressedDragStartX = nil
+        }
         serverMin = status.minBatteryPercent
         serverMax = status.maxBatteryPercent
         serverNormalMax = status.normalMaxBatteryPercent
@@ -324,6 +332,7 @@ final class RangeCtl: ObservableObject {
     }
 
     func handleDragEnded(vm: MonitorViewModel) {
+        suppressedDragStartX = nil
         guard phase == .dragging else { return }
         if !hoveringBar { popCursorIfNeeded() }
 

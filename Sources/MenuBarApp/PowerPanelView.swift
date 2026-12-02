@@ -626,7 +626,7 @@ struct PowerPanelView: View {
             if st.adapterBlocked { return "bolt.slash.fill" }
         }
         if st.isEffectivelyCharging { return "bolt.fill" }
-        return "powerplug.fill"
+        return st.isPhysicallyPluggedInHint ? "powerplug.fill" : "battery.100"
     }
 
     private var headerSymbolColor: Color {
