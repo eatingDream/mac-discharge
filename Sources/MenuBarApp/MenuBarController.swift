@@ -393,7 +393,7 @@ final class MenuBarController: NSObject {
                 let modifiers = event.modifierFlags.intersection([.command, .control, .option])
                 if event.keyCode == 53, modifiers.isEmpty, self?.panel?.isVisible == true {
                     if self?.rangeCtl.phase == .dragging {
-                        self?.rangeCtl.cancelDrag()
+                        self?.rangeCtl.cancelDrag(suppressGesture: true)
                     } else if self?.ui.pendingConfirm != nil {
                         self?.ui.clearPendingConfirm()
                     } else if self?.ui.showingSettings == true {

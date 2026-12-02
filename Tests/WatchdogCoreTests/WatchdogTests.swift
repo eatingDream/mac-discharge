@@ -2429,14 +2429,18 @@ private enum WatchdogTestCases {
         allowlistPath: String
     ) throws -> IPCServer {
         var pair: [Int32] = [-1, -1]
-        check(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "socketpair for self CDHash extraction succeeded")
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
+            throw NSError(domain: "WatchdogTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "socketpair failed"])
+        }
         defer {
             Darwin.close(pair[0])
             Darwin.close(pair[1])
         }
-        let selfCDHash = PeerCodeSignInspector.copyPeerCDHash(socketFD: pair[0])
-        check(selfCDHash != nil && (40...64).contains(selfCDHash!.count), "extracted live peer CDHash for interactive smoke")
-        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [selfCDHash!])).write(
+        guard let selfCDHash = PeerCodeSignInspector.copyPeerCDHash(socketFD: pair[0]),
+              (40...64).contains(selfCDHash.count) else {
+            throw NSError(domain: "WatchdogTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "failed to extract live peer CDHash"])
+        }
+        try JSONEncoder().encode(AllowedClientsFile(cdhashes: [selfCDHash])).write(
             to: URL(fileURLWithPath: allowlistPath),
             options: .atomic
         )
@@ -2671,11 +2675,19 @@ private enum WatchdogTestCases {
             "initial normal ceiling charging reflects AC green flow and standby clamshell"
         )
 
+        func fetchLiveStatus(_ label: String) throws -> PowerStatus {
+            let resp = try client.send(IPCRequest(command: "status"))
+            guard resp.ok, let st = resp.status else {
+                throw NSError(domain: "WatchdogTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "status failed at \(label): \(resp.error ?? "nil")"])
+            }
+            return st
+        }
+
         // Normal ceiling reaches 90% -> passthrough AC hold (chargeInhibited=true, chargingEnabled=false, green AC flow)
         hw.telemetry.batteryPercent = 90
         hw.telemetry.batteryWatts = 0.0
         check(ctrl.reconcileTick() == .normalCeilingHoldingPassthrough, "normal ceiling engages passthrough hold at 90%")
-        let stNormHold = try client.send(IPCRequest(command: "status")).status!
+        let stNormHold = try fetchLiveStatus("normal-ceiling-holding")
         assertMatchesDaemon(stNormHold, label: "normal-ceiling-holding")
         check(
             stNormHold.displayControlMode == .normalCeiling
@@ -2716,7 +2728,7 @@ private enum WatchdogTestCases {
         // 2. Interactive switch to Range Cycling -> Discharging
         hw.telemetry.batteryPercent = 70
         ctrl.invalidateStatusCache()
-        let preManaged = try client.send(IPCRequest(command: "status")).status!
+        let preManaged = try fetchLiveStatus("pre-managed")
         let managedResp = try client.send(IPCRequest(
             command: "set_mode",
             controlMode: .managed,
@@ -2744,7 +2756,7 @@ private enum WatchdogTestCases {
         // 3. Floor hit -> Recharging -> Ceiling hit -> Holding -> manual force_recharge -> manual force_discharge
         hw.telemetry.batteryPercent = 20
         check(ctrl.reconcileTick() == .autoRestoredLowBattery(percent: 20), "hits 20% floor")
-        let stFloor = try client.send(IPCRequest(command: "status")).status!
+        let stFloor = try fetchLiveStatus("managed-recharging-floor")
         assertMatchesDaemon(stFloor, label: "managed-recharging-floor")
         check(
             stFloor.cyclePhase == .recharging
@@ -2761,7 +2773,7 @@ private enum WatchdogTestCases {
         hw.telemetry.batteryPercent = 80
         hw.telemetry.batteryWatts = 0.0
         check(ctrl.reconcileTick() == .holdingCeilingPassthrough, "reaches 80% ceiling and enters holding")
-        let stHold = try client.send(IPCRequest(command: "status")).status!
+        let stHold = try fetchLiveStatus("managed-holding-ceiling")
         assertMatchesDaemon(stHold, label: "managed-holding-ceiling")
         check(
             stHold.cyclePhase == .holding
@@ -2777,7 +2789,7 @@ private enum WatchdogTestCases {
         hw.telemetry.batteryPercent = 65
         hw.telemetry.batteryWatts = 30.0
         ctrl.invalidateStatusCache()
-        let preRech = try client.send(IPCRequest(command: "status")).status!
+        let preRech = try fetchLiveStatus("pre-manual-recharge")
         let rechResp = try client.send(IPCRequest(
             command: "force_recharge",
             expectedInstanceId: preRech.instanceId,
@@ -2822,7 +2834,7 @@ private enum WatchdogTestCases {
         // 4. Thermal cutoff (>= 45°C) + interactive lockout error reflection at 43°C
         hw.telemetry.batteryTempC = 45.5
         check(ctrl.reconcileTick() == .autoRestoredThermalSafety, "45.5°C triggers thermal safety cutoff")
-        let stThermal = try client.send(IPCRequest(command: "status")).status!
+        let stThermal = try fetchLiveStatus("thermal-cutoff")
         assertMatchesDaemon(stThermal, label: "thermal-cutoff")
         check(
             stThermal.cyclePhase == .recharging
@@ -2849,18 +2861,28 @@ private enum WatchdogTestCases {
         check(hasCJK(thermalZH) && thermalZH.contains("41°C"), "thermal_lockout ZH text is localized and cites 41°C threshold")
         check(!hw.telemetry.adapterBlocked, "rejected force_discharge leaves AC unblocked")
 
-        // 5. Cool-down recovery (2 consecutive <= 41°C samples) + interactive Restore (Off -> Full -> Normal Ceiling)
+        // 5. Cool-down recovery (2 consecutive <= 41°C samples) + verify lockout cleared + interactive Restore (Off -> Full -> Normal Ceiling)
         hw.telemetry.batteryTempC = 39.5
         currentThermal = .nominal
         _ = ctrl.reconcileTick()
         _ = ctrl.reconcileTick()
+        let postCool = try fetchLiveStatus("post-cooldown")
+        let unlockedResp = try client.send(IPCRequest(
+            command: "force_discharge",
+            expectedInstanceId: postCool.instanceId,
+            expectedStateRev: postCool.stateRev
+        ))
+        guard unlockedResp.ok, let stUnlocked = unlockedResp.status else {
+            check(false, "force_discharge after 2 cool-down samples must succeed once thermal lockout clears")
+            return
+        }
+        check(stUnlocked.cyclePhase == .discharging && stUnlocked.adapterBlocked, "cool-down cleared thermal lockout and resumed discharging")
 
-        let preRestore = try client.send(IPCRequest(command: "status")).status!
         let offResp = try client.send(IPCRequest(
             command: "set_enabled",
             enabled: false,
-            expectedInstanceId: preRestore.instanceId,
-            expectedStateRev: preRestore.stateRev
+            expectedInstanceId: stUnlocked.instanceId,
+            expectedStateRev: stUnlocked.stateRev
         ))
         guard offResp.ok, let stOff = offResp.status else {
             check(false, "set_enabled(false) restore must succeed")
@@ -2939,7 +2961,8 @@ private enum WatchdogTestCases {
             )),
             handoffStore: InMemoryHandoffStore(),
             runtimeStateStore: InMemoryRuntimeStateStore(),
-            instanceId: "ui-contract-1"
+            instanceId: "ui-contract-1",
+            thermalStateProvider: { .nominal }
         )
         ctrl.startup()
 
