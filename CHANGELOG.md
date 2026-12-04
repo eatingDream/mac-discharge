@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.4.1](https://github.com/eatingDream/mac-discharge/compare/v2.4.0...v2.4.1) (2026-12-04)
+
+
+### Documentation
+
+* prune restated architecture file map from AGENTS.md ([#26](https://github.com/eatingDream/mac-discharge/issues/26)) ([f2cfa70](https://github.com/eatingDream/mac-discharge/commit/f2cfa70328928c0baedfd749ed613e263560f842))
+
 ## [2.4.0](https://github.com/eatingDream/mac-discharge/compare/v2.3.1...v2.4.0) (2026-11-30)
 
 
