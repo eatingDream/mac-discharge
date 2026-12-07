@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.0](https://github.com/eatingDream/mac-discharge/compare/v2.4.1...v2.5.0) (2026-12-07)
+
+
+### Features
+
+* **sleep-guard:** enable 24/7 clamshell keep-awake and wait for powerd propagation ([#28](https://github.com/eatingDream/mac-discharge/issues/28)) ([e7e2669](https://github.com/eatingDream/mac-discharge/commit/e7e2669ac548b471819f0ac8fc29e4ad95dfcdc1))
+
 ## [2.4.1](https://github.com/eatingDream/mac-discharge/compare/v2.4.0...v2.4.1) (2026-12-04)
 
 
