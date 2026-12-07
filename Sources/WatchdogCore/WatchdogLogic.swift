@@ -272,6 +272,7 @@ public struct RuntimeState: Codable, Equatable {
     public var controlMode: ControlMode
     public var cyclePhase: CyclePhase
     public var pendingRestore: Bool
+    public var pendingRestoreReleaseSleepGuard: Bool
     public var normalCeilingEnabled: Bool
     public var controlOff: Bool
     public var cycleTransition: String?
@@ -285,6 +286,7 @@ public struct RuntimeState: Codable, Equatable {
         controlMode: ControlMode = .normal,
         cyclePhase: CyclePhase = .idle,
         pendingRestore: Bool = false,
+        pendingRestoreReleaseSleepGuard: Bool = false,
         normalCeilingEnabled: Bool = true,
         controlOff: Bool = false,
         cycleTransition: String? = nil,
@@ -297,6 +299,7 @@ public struct RuntimeState: Codable, Equatable {
         self.controlMode = controlMode
         self.cyclePhase = cyclePhase
         self.pendingRestore = pendingRestore
+        self.pendingRestoreReleaseSleepGuard = pendingRestoreReleaseSleepGuard
         self.normalCeilingEnabled = normalCeilingEnabled
         self.controlOff = controlOff
         self.cycleTransition = cycleTransition
@@ -312,6 +315,7 @@ public struct RuntimeState: Codable, Equatable {
         self.controlMode = try c.decode(ControlMode.self, forKey: .controlMode)
         self.cyclePhase = try c.decode(CyclePhase.self, forKey: .cyclePhase)
         self.pendingRestore = try c.decode(Bool.self, forKey: .pendingRestore)
+        self.pendingRestoreReleaseSleepGuard = try c.decodeIfPresent(Bool.self, forKey: .pendingRestoreReleaseSleepGuard) ?? false
         self.normalCeilingEnabled = try c.decodeIfPresent(Bool.self, forKey: .normalCeilingEnabled) ?? true
         self.controlOff = try c.decodeIfPresent(Bool.self, forKey: .controlOff) ?? false
         self.cycleTransition = try c.decodeIfPresent(String.self, forKey: .cycleTransition)
@@ -584,6 +588,8 @@ public final class DischargeController {
     private var thermalLockoutActive: Bool = false
     private var consecutiveCoolSamples: Int = 0
 
+    private var sleepGuardPausedByExternalClear: Bool = false
+    private var pendingRestoreReleaseSleepGuard: Bool = false
     private var sleepGuardError: String?
     private var autoRestoredReason: String?
     private var autoRestoredAtPercent: Int?
@@ -729,6 +735,9 @@ public final class DischargeController {
                 thermalLockoutActive = true
                 consecutiveCoolSamples = 0
             }
+            if saved.autoRestoredReason == "external_sleep_restored" {
+                sleepGuardPausedByExternalClear = true
+            }
             normalCeilingEnabled = saved.normalCeilingEnabled && (config.normalMaxBatteryPercent < 100)
             normalCeilingActive = false
             controlOff = (saved.controlMode == .normal) ? saved.controlOff : false
@@ -744,12 +753,15 @@ public final class DischargeController {
                 } else {
                     targetPhase = saved.cyclePhase
                 }
+                let mustReleaseSleep = saved.pendingRestoreReleaseSleepGuard
+                    || shouldReleaseSleepGuardOnRestore(reason: saved.autoRestoredReason)
                 enterPendingRestoreLocked(
                     targetMode: targetMode,
                     targetPhase: targetPhase,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: mustReleaseSleep
                 )
                 bumpRevLocked()
                 refreshCachedStatusLocked(telem: nil)
@@ -761,7 +773,7 @@ public final class DischargeController {
                 controlMode = .normal
                 cyclePhase = .idle
                 normalCeilingActive = false
-                if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
+                if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                     enterPendingRestoreLocked(
                         targetMode: .normal,
                         targetPhase: .idle,
@@ -774,8 +786,12 @@ public final class DischargeController {
                     sleepGuardError = nil
                     persistRuntimeStateLocked()
                 }
-                if !pendingRestore && normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
-                    _ = reconcileNormalLocked(bypassCooldown: true)
+                if !pendingRestore {
+                    if normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
+                        _ = reconcileNormalLocked(bypassCooldown: true)
+                    } else {
+                        _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                    }
                 }
                 bumpRevLocked()
                 refreshCachedStatusLocked(telem: nil)
@@ -791,7 +807,7 @@ public final class DischargeController {
             case (.managed, .recharging):
                 controlMode = .managed
                 cyclePhase = .recharging
-                if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
+                if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                     enterPendingRestoreLocked(
                         targetMode: .managed,
                         targetPhase: .recharging,
@@ -814,7 +830,7 @@ public final class DischargeController {
             case (.managed, .holding):
                 controlMode = .managed
                 cyclePhase = .holding
-                if telem.adapterBlocked || !telem.adapterControlAvailable || sleepGuard.hasPendingSnapshot {
+                if telem.adapterBlocked || !telem.adapterControlAvailable || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                     enterPendingRestoreLocked(
                         targetMode: .managed,
                         targetPhase: .holding,
@@ -829,6 +845,9 @@ public final class DischargeController {
                 pendingRestore = false
                 sleepGuardError = nil
                 reconcileHoldingOnStartupLocked(telem: telem)
+                if !pendingRestore {
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                }
                 bumpRevLocked()
                 refreshCachedStatusLocked(telem: nil)
                 return
@@ -864,7 +883,7 @@ public final class DischargeController {
                     let targetPhase: CyclePhase = (h.cyclePhase == .holding) ? .holding : .recharging
                     controlMode = .managed
                     cyclePhase = targetPhase
-                    if telem.adapterBlocked || !telem.adapterControlAvailable || sleepGuard.hasPendingSnapshot {
+                    if telem.adapterBlocked || !telem.adapterControlAvailable || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                         enterPendingRestoreLocked(
                             targetMode: .managed,
                             targetPhase: targetPhase,
@@ -874,6 +893,9 @@ public final class DischargeController {
                         )
                     } else if targetPhase == .holding {
                         reconcileHoldingOnStartupLocked(telem: telem)
+                        if !pendingRestore {
+                            _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                        }
                     } else {
                         if telem.chargeInhibited {
                             try? hardware.setChargeInhibited(false)
@@ -887,7 +909,7 @@ public final class DischargeController {
                 } else {
                     controlMode = .normal
                     cyclePhase = .idle
-                    if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
+                    if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                         enterPendingRestoreLocked(
                             targetMode: .normal,
                             targetPhase: .idle,
@@ -900,8 +922,12 @@ public final class DischargeController {
                         sleepGuardError = nil
                         persistRuntimeStateLocked()
                     }
-                    if !pendingRestore && normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
-                        _ = reconcileNormalLocked(bypassCooldown: true)
+                    if !pendingRestore {
+                        if normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
+                            _ = reconcileNormalLocked(bypassCooldown: true)
+                        } else {
+                            _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                        }
                     }
                     bumpRevLocked()
                     refreshCachedStatusLocked(telem: nil)
@@ -923,7 +949,7 @@ public final class DischargeController {
         controlOff = false
         cycleTransition = nil
         lastNormalChieToggleUptime = nil
-        if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
+        if telem.adapterBlocked || !telem.adapterControlAvailable || telem.chargeInhibited || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
             enterPendingRestoreLocked(
                 targetMode: .normal,
                 targetPhase: .idle,
@@ -935,8 +961,12 @@ public final class DischargeController {
             pendingRestore = false
             sleepGuardError = nil
         }
-        if !pendingRestore && normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
-            _ = reconcileNormalLocked(bypassCooldown: true)
+        if !pendingRestore {
+            if normalCeilingEnabled && config.normalMaxBatteryPercent < 100 {
+                _ = reconcileNormalLocked(bypassCooldown: true)
+            } else {
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+            }
         }
         bumpRevLocked()
         refreshCachedStatusLocked(telem: nil)
@@ -1077,8 +1107,7 @@ public final class DischargeController {
         let needsRestore = telem.adapterBlocked
             || !telem.adapterControlAvailable
             || telem.chargeInhibited
-            || sleepGuard.isHeld
-            || sleepGuard.hasPendingSnapshot
+            || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
 
         controlMode = .managed
         cyclePhase = .recharging
@@ -1089,11 +1118,14 @@ public final class DischargeController {
 
         if needsRestore {
             pendingRestore = true
+            pendingRestoreReleaseSleepGuard = !config.clamshellKeepAwake
             persistRuntimeStateLocked()
-            let (ok, err) = attemptFullHardwareRestoreLocked()
+            let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: pendingRestoreReleaseSleepGuard)
             if ok {
                 pendingRestore = false
+                pendingRestoreReleaseSleepGuard = false
                 persistRuntimeStateLocked()
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
                 bumpRevLocked()
                 let st = buildStatusLocked(daemonRunning: true)
                 updateCachedStatus(st, valid: true)
@@ -1105,7 +1137,9 @@ public final class DischargeController {
             }
         } else {
             pendingRestore = false
+            pendingRestoreReleaseSleepGuard = false
             persistRuntimeStateLocked()
+            _ = reconcileAlwaysOnSleepGuardLocked(telem: telem)
             bumpRevLocked()
             let st = buildStatusLocked(daemonRunning: true)
             updateCachedStatus(st, valid: true)
@@ -1217,6 +1251,13 @@ public final class DischargeController {
             try configStore.save(candidate)
             config = candidate
         }
+        if let clamshell = clamshellKeepAwake {
+            clearExternalSleepPauseLocked(explicitEnable: clamshell)
+            if !clamshell && pendingRestore && !pendingRestoreReleaseSleepGuard {
+                pendingRestoreReleaseSleepGuard = true
+                persistRuntimeStateLocked()
+            }
+        }
         let normalEnabledChanged = (self.normalCeilingEnabled != targetNormalCeilingEnabled)
         if normalMaxBatteryPercent != nil || normalCeilingEnabled != nil {
             self.controlOff = false
@@ -1313,6 +1354,7 @@ public final class DischargeController {
         }
 
         let preserveBlock = (controlMode == .managed && cyclePhase == .discharging && !pendingRestore)
+        let preserveSleepGuard = (config.clamshellKeepAwake && sleepGuard.isHeld && !pendingRestore)
         let deadline = uptimeProvider() + Double(clampedTTL)
         let state = UpgradeHandoffState(
             bootUUID: bootUUID,
@@ -1326,7 +1368,7 @@ public final class DischargeController {
         persistRuntimeStateLocked()
         try handoffStore.write(state)
         frozenForLifecycle = true
-        upgradeHandoffArmed = preserveBlock
+        upgradeHandoffArmed = preserveBlock || preserveSleepGuard
         handoffBootUUID = bootUUID
         handoffUptimeDeadline = deadline
         bumpRevLocked()
@@ -1368,9 +1410,10 @@ public final class DischargeController {
         handoffStore.clear()
 
         pendingRestore = true
+        pendingRestoreReleaseSleepGuard = true
         persistRuntimeStateLocked()
 
-        let (ok, err) = attemptFullHardwareRestoreLocked()
+        let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: true)
         if !ok {
             bumpRevLocked()
             refreshCachedStatusLocked(telem: nil)
@@ -1380,6 +1423,7 @@ public final class DischargeController {
         }
 
         pendingRestore = false
+        pendingRestoreReleaseSleepGuard = false
         sleepGuardError = nil
         persistRuntimeStateLocked()
         bumpRevLocked()
@@ -1427,10 +1471,12 @@ public final class DischargeController {
 
         if needsRestore {
             pendingRestore = true
+            pendingRestoreReleaseSleepGuard = true
             persistRuntimeStateLocked()
-            let (ok, _) = attemptFullHardwareRestoreLocked()
+            let (ok, _) = attemptFullHardwareRestoreLocked(releaseSleepGuard: true)
             if ok {
                 pendingRestore = false
+                pendingRestoreReleaseSleepGuard = false
                 persistRuntimeStateLocked()
             }
         } else {
@@ -1569,12 +1615,22 @@ public final class DischargeController {
         cycleTransition = nil
     }
 
+    private func clearExternalSleepPauseLocked(explicitEnable: Bool) {
+        sleepGuardPausedByExternalClear = false
+        if autoRestoredReason == "external_sleep_restored" || (explicitEnable && autoRestoredReason == "sleep_guard_failed") {
+            clearAutoRestoreRecordLocked()
+            sleepGuardError = nil
+            persistRuntimeStateLocked()
+        }
+    }
+
     private func persistRuntimeStateLocked() {
         let state = RuntimeState(
             version: RuntimeState.currentVersion,
             controlMode: controlMode,
             cyclePhase: cyclePhase,
             pendingRestore: pendingRestore,
+            pendingRestoreReleaseSleepGuard: pendingRestore && pendingRestoreReleaseSleepGuard,
             normalCeilingEnabled: normalCeilingEnabled,
             controlOff: controlOff,
             cycleTransition: cycleTransition,
@@ -1593,8 +1649,150 @@ public final class DischargeController {
         invalidateStatusCache()
     }
 
-    // Full hardware restoration: CHIE=0x00 -> chargeInhibited=false -> verify AC readback -> release SleepGuard.
-    private func attemptFullHardwareRestoreLocked() -> (ok: Bool, error: Error?) {
+    private func shouldReleaseSleepGuardOnRestore(reason: String?) -> Bool {
+        if shuttingDown || !config.clamshellKeepAwake {
+            return true
+        }
+        switch reason {
+        case "thermal_safety",
+             "battery_unreadable",
+             "external_sleep_restored",
+             "sleep_guard_failed",
+             "corrupt_runtime_state_safe_restore",
+             "corrupt_handoff_safe_restore":
+            return true
+        default:
+            return false
+        }
+    }
+
+    // Reconcile 24/7 clamshellKeepAwake across all power modes (plugged, unplugged, charging, discharging,
+    // holding, normal, and control-off) while strictly preserving thermal/unreadable-battery fail-closed
+    // cutoffs and non-clobbering external SleepDisabled coexistence.
+    @discardableResult
+    private func reconcileAlwaysOnSleepGuardLocked(telem: PowerTelemetry) -> ReconcileOutcome? {
+        guard !shuttingDown, !frozenForLifecycle else {
+            return nil
+        }
+
+        if config.clamshellKeepAwake {
+            if sleepGuardPausedByExternalClear {
+                return nil
+            }
+
+            if telem.batteryPercent < 0 {
+                if (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) && !telem.adapterBlocked {
+                    if sleepGuard.release() {
+                        sleepGuardError = nil
+                        bumpRevLocked()
+                    } else {
+                        sleepGuardError = "System sleep restoration read-back pending; retrying"
+                        return .hardwareError(sleepGuardError!)
+                    }
+                }
+                return nil
+            }
+
+            let thermalHazard = isOverTempOrThermalHazard(telem: telem, thermal: thermalStateProvider()) || !telem.batteryTempValid
+            if thermalHazard {
+                thermalLockoutActive = true
+                consecutiveCoolSamples = 0
+            }
+            if thermalLockoutActive || thermalHazard {
+                if (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) && !telem.adapterBlocked {
+                    let wasOwned = sleepGuard.ownsSleepDisabled
+                    if sleepGuard.release() {
+                        sleepGuardError = nil
+                        if wasOwned && thermalHazard && autoRestoredReason == nil {
+                            autoRestoredReason = "thermal_safety"
+                            autoRestoredAtPercent = telem.batteryPercent >= 0 ? telem.batteryPercent : nil
+                            autoRestoredAtISO = isoFormatter.string(from: nowProvider())
+                            persistRuntimeStateLocked()
+                        }
+                        bumpRevLocked()
+                        if wasOwned && thermalHazard {
+                            return .autoRestoredThermalSafety
+                        }
+                    } else {
+                        sleepGuardError = "System sleep restoration read-back pending; retrying"
+                        return .hardwareError(sleepGuardError!)
+                    }
+                }
+                return nil
+            }
+
+            do {
+                let wasHeld = sleepGuard.isHeld
+                try sleepGuard.acquire()
+                if sleepGuardError != nil || !wasHeld {
+                    sleepGuardError = nil
+                    bumpRevLocked()
+                }
+                return nil
+            } catch SleepGuardError.externallyCleared {
+                sleepGuardPausedByExternalClear = true
+                sleepGuardError = nil
+                let acBlockingPath = telem.adapterBlocked
+                    || (normalCeilingActive && !telem.chargeInhibitAvailable)
+                    || (controlMode == .managed && cyclePhase == .discharging && telem.physicallyPluggedIn)
+                if acBlockingPath {
+                    normalCeilingActive = false
+                    let targetMode: ControlMode = (controlMode == .managed) ? .managed : .normal
+                    let targetPhase: CyclePhase = (targetMode == .managed) ? .recharging : .idle
+                    enterPendingRestoreLocked(
+                        targetMode: targetMode,
+                        targetPhase: targetPhase,
+                        reason: "external_sleep_restored",
+                        atPercent: telem.batteryPercent,
+                        preserveReason: false,
+                        releaseSleepGuard: true
+                    )
+                } else {
+                    autoRestoredReason = "external_sleep_restored"
+                    autoRestoredAtPercent = telem.batteryPercent
+                    autoRestoredAtISO = isoFormatter.string(from: nowProvider())
+                    persistRuntimeStateLocked()
+                }
+                bumpRevLocked()
+                return .autoRestoredExternalSleep
+            } catch {
+                let msg = error.localizedDescription
+                sleepGuardError = msg
+                let acBlockingPath = telem.adapterBlocked
+                    || (normalCeilingActive && !telem.chargeInhibitAvailable)
+                    || (controlMode == .managed && cyclePhase == .discharging && telem.physicallyPluggedIn)
+                if acBlockingPath {
+                    normalCeilingActive = false
+                    let targetMode: ControlMode = (controlMode == .managed) ? .managed : .normal
+                    let targetPhase: CyclePhase = (targetMode == .managed) ? .recharging : .idle
+                    enterPendingRestoreLocked(
+                        targetMode: targetMode,
+                        targetPhase: targetPhase,
+                        reason: "sleep_guard_failed",
+                        atPercent: telem.batteryPercent,
+                        preserveReason: false,
+                        releaseSleepGuard: true
+                    )
+                }
+                bumpRevLocked()
+                return .autoRestoredSleepGuardFailed(msg)
+            }
+        } else {
+            if (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) && !pendingRestore {
+                if sleepGuard.release() {
+                    sleepGuardError = nil
+                    bumpRevLocked()
+                } else {
+                    sleepGuardError = "System sleep restoration read-back pending; retrying"
+                    return .hardwareError(sleepGuardError!)
+                }
+            }
+            return nil
+        }
+    }
+
+    // Full hardware restoration: CHIE=0x00 -> chargeInhibited=false -> verify AC readback -> optionally release SleepGuard.
+    private func attemptFullHardwareRestoreLocked(releaseSleepGuard: Bool = true) -> (ok: Bool, error: Error?) {
         var acErr: Error?
         do {
             try hardware.setAdapterBlocked(false)
@@ -1619,11 +1817,16 @@ public final class DischargeController {
             return (false, acErr ?? HardwarePowerError.smcReadbackMismatch(expectedBlocked: false))
         }
 
-        let sleepOK = sleepGuard.release()
-        if !sleepOK {
-            sleepGuardError = "System sleep restoration read-back pending; retrying"
+        let sleepOK: Bool
+        if releaseSleepGuard {
+            sleepOK = sleepGuard.release()
+            if !sleepOK {
+                sleepGuardError = "System sleep restoration read-back pending; retrying"
+            } else {
+                sleepGuardError = nil
+            }
         } else {
-            sleepGuardError = nil
+            sleepOK = true
         }
 
         let inhibitOK = (inhibitErr == nil) && !verify.chargeInhibited
@@ -1641,11 +1844,14 @@ public final class DischargeController {
         targetPhase: CyclePhase,
         reason: String?,
         atPercent: Int?,
-        preserveReason: Bool
+        preserveReason: Bool,
+        releaseSleepGuard: Bool? = nil
     ) {
         controlMode = targetMode
         cyclePhase = targetPhase
         pendingRestore = true
+        let effectiveRelease = releaseSleepGuard ?? shouldReleaseSleepGuardOnRestore(reason: reason)
+        pendingRestoreReleaseSleepGuard = pendingRestoreReleaseSleepGuard || effectiveRelease
         if let reason = reason {
             autoRestoredReason = reason
             autoRestoredAtPercent = atPercent
@@ -1656,9 +1862,10 @@ public final class DischargeController {
 
         persistRuntimeStateLocked()
 
-        let (ok, _) = attemptFullHardwareRestoreLocked()
+        let (ok, _) = attemptFullHardwareRestoreLocked(releaseSleepGuard: pendingRestoreReleaseSleepGuard)
         if ok {
             pendingRestore = false
+            pendingRestoreReleaseSleepGuard = false
             persistRuntimeStateLocked()
         }
     }
@@ -1696,13 +1903,14 @@ public final class DischargeController {
             let hitFloor = telem.batteryPercent <= config.minBatteryPercent
             let reason = hitFloor ? "low_battery_floor" : "cold_boot_low_margin"
             let atPct = telem.batteryPercent
-            if telem.adapterBlocked || telem.chargeInhibited || sleepGuard.hasPendingSnapshot {
+            if telem.adapterBlocked || telem.chargeInhibited || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                 enterPendingRestoreLocked(
                     targetMode: .managed,
                     targetPhase: .recharging,
                     reason: reason,
                     atPercent: atPct,
-                    preserveReason: false
+                    preserveReason: false,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
             } else {
                 controlMode = .managed
@@ -1713,6 +1921,9 @@ public final class DischargeController {
                 autoRestoredAtPercent = atPct
                 autoRestoredAtISO = isoFormatter.string(from: nowProvider())
                 persistRuntimeStateLocked()
+            }
+            if !pendingRestore {
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
             }
             return
         }
@@ -1733,13 +1944,14 @@ public final class DischargeController {
         }
 
         if !telem.physicallyPluggedIn {
-            if telem.adapterBlocked || sleepGuard.hasPendingSnapshot {
+            if telem.adapterBlocked || (!config.clamshellKeepAwake && sleepGuard.hasPendingSnapshot) {
                 enterPendingRestoreLocked(
                     targetMode: .managed,
                     targetPhase: .discharging,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
             } else {
                 controlMode = .managed
@@ -1747,6 +1959,9 @@ public final class DischargeController {
                 pendingRestore = false
                 sleepGuardError = nil
                 persistRuntimeStateLocked()
+            }
+            if !pendingRestore {
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
             }
             return
         }
@@ -1756,13 +1971,15 @@ public final class DischargeController {
                 try sleepGuard.acquire()
                 sleepGuardError = nil
             } catch SleepGuardError.externallyCleared {
+                sleepGuardPausedByExternalClear = true
                 sleepGuardError = nil
                 enterPendingRestoreLocked(
                     targetMode: .managed,
                     targetPhase: .recharging,
                     reason: "external_sleep_restored",
                     atPercent: telem.batteryPercent,
-                    preserveReason: false
+                    preserveReason: false,
+                    releaseSleepGuard: true
                 )
                 return
             } catch {
@@ -1772,7 +1989,8 @@ public final class DischargeController {
                     targetPhase: .recharging,
                     reason: "sleep_guard_failed",
                     atPercent: telem.batteryPercent,
-                    preserveReason: false
+                    preserveReason: false,
+                    releaseSleepGuard: true
                 )
                 return
             }
@@ -1913,17 +2131,11 @@ public final class DischargeController {
                         targetPhase: .discharging,
                         reason: nil,
                         atPercent: nil,
-                        preserveReason: true
+                        preserveReason: true,
+                        releaseSleepGuard: !config.clamshellKeepAwake
                     )
                     bumpRevLocked()
                     throw HardwarePowerError.smcReadbackMismatch(expectedBlocked: false)
-                }
-            }
-            if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                } else {
-                    sleepGuardError = "System sleep restoration read-back pending; retrying"
                 }
             }
             controlMode = .managed
@@ -1933,15 +2145,17 @@ public final class DischargeController {
             clearAutoRestoreRecordLocked()
             cycleTransition = transition
             persistRuntimeStateLocked()
+            _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
             bumpRevLocked()
             return
         }
 
-        if config.clamshellKeepAwake {
+        if config.clamshellKeepAwake && !sleepGuardPausedByExternalClear {
             do {
                 try sleepGuard.acquire()
                 sleepGuardError = nil
             } catch SleepGuardError.externallyCleared {
+                sleepGuardPausedByExternalClear = true
                 sleepGuardError = nil
                 let fallbackMode: ControlMode = (controlMode == .managed) ? .managed : .normal
                 let fallbackPhase: CyclePhase = (fallbackMode == .managed) ? .recharging : .idle
@@ -1950,7 +2164,8 @@ public final class DischargeController {
                     targetPhase: fallbackPhase,
                     reason: "external_sleep_restored",
                     atPercent: telem.batteryPercent,
-                    preserveReason: false
+                    preserveReason: false,
+                    releaseSleepGuard: true
                 )
                 bumpRevLocked()
                 throw SleepGuardError.externallyCleared
@@ -1964,13 +2179,14 @@ public final class DischargeController {
                         targetPhase: fallbackPhase,
                         reason: "sleep_guard_failed",
                         atPercent: telem.batteryPercent,
-                        preserveReason: false
+                        preserveReason: false,
+                        releaseSleepGuard: true
                     )
                 }
                 bumpRevLocked()
                 throw error
             }
-        } else if !pendingRestore {
+        } else if !config.clamshellKeepAwake && !pendingRestore {
             _ = sleepGuard.release()
             sleepGuardError = nil
         }
@@ -1995,10 +2211,11 @@ public final class DischargeController {
                         targetPhase: fallbackPhase,
                         reason: nil,
                         atPercent: nil,
-                        preserveReason: true
+                        preserveReason: true,
+                        releaseSleepGuard: !config.clamshellKeepAwake
                     )
                     bumpRevLocked()
-                } else {
+                } else if !config.clamshellKeepAwake {
                     _ = sleepGuard.release()
                 }
                 throw error
@@ -2030,12 +2247,15 @@ public final class DischargeController {
         lastNormalChieToggleUptime = nil
         clearAutoRestoreRecordLocked()
         pendingRestore = true
+        pendingRestoreReleaseSleepGuard = !config.clamshellKeepAwake
         persistRuntimeStateLocked()
 
-        let (ok, err) = attemptFullHardwareRestoreLocked()
+        let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: pendingRestoreReleaseSleepGuard)
         if ok {
             pendingRestore = false
+            pendingRestoreReleaseSleepGuard = false
             persistRuntimeStateLocked()
+            _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
             bumpRevLocked()
             return
         }
@@ -2085,7 +2305,7 @@ public final class DischargeController {
                     throw HardwarePowerError.smcReadbackMismatch(expectedBlocked: false)
                 }
             }
-            if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+            if !config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) {
                 if !sleepGuard.release() {
                     sleepGuardError = "System sleep restoration read-back pending; retrying"
                     normalCeilingEnabled = effectiveEnabled
@@ -2115,6 +2335,7 @@ public final class DischargeController {
             pendingRestore = false
             clearAutoRestoreRecordLocked()
             persistRuntimeStateLocked()
+            _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
             bumpRevLocked()
             return
         }
@@ -2131,11 +2352,12 @@ public final class DischargeController {
                     throw error
                 }
             }
-            if config.clamshellKeepAwake {
+            if config.clamshellKeepAwake && !sleepGuardPausedByExternalClear {
                 do {
                     try sleepGuard.acquire()
                     sleepGuardError = nil
                 } catch SleepGuardError.externallyCleared {
+                    sleepGuardPausedByExternalClear = true
                     sleepGuardError = nil
                     normalCeilingEnabled = effectiveEnabled
                     normalCeilingActive = false
@@ -2144,7 +2366,8 @@ public final class DischargeController {
                         targetPhase: .idle,
                         reason: "external_sleep_restored",
                         atPercent: telem.batteryPercent,
-                        preserveReason: false
+                        preserveReason: false,
+                        releaseSleepGuard: true
                     )
                     bumpRevLocked()
                     throw SleepGuardError.externallyCleared
@@ -2157,12 +2380,13 @@ public final class DischargeController {
                         targetPhase: .idle,
                         reason: "sleep_guard_failed",
                         atPercent: telem.batteryPercent,
-                        preserveReason: false
+                        preserveReason: false,
+                        releaseSleepGuard: true
                     )
                     bumpRevLocked()
                     throw error
                 }
-            } else if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+            } else if !config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) {
                 if sleepGuard.release() {
                     sleepGuardError = nil
                 } else {
@@ -2221,16 +2445,18 @@ public final class DischargeController {
             || telem.adapterBlocked
             || !telem.adapterControlAvailable
             || telem.chargeInhibited
-            || sleepGuard.isHeld
-            || sleepGuard.hasPendingSnapshot
+            || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
 
         if needsRestore {
             pendingRestore = true
+            pendingRestoreReleaseSleepGuard = pendingRestoreReleaseSleepGuard || !config.clamshellKeepAwake
             persistRuntimeStateLocked()
-            let (ok, err) = attemptFullHardwareRestoreLocked()
+            let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: pendingRestoreReleaseSleepGuard)
             if ok {
                 pendingRestore = false
+                pendingRestoreReleaseSleepGuard = false
                 persistRuntimeStateLocked()
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
                 bumpRevLocked()
                 return
             }
@@ -2239,7 +2465,9 @@ public final class DischargeController {
         }
 
         pendingRestore = false
+        pendingRestoreReleaseSleepGuard = false
         persistRuntimeStateLocked()
+        _ = reconcileAlwaysOnSleepGuardLocked(telem: telem)
         bumpRevLocked()
     }
 
@@ -2294,6 +2522,9 @@ public final class DischargeController {
                     let oldMax = config.maxBatteryPercent
                     try configStore.save(candidateConfig)
                     config = candidateConfig
+                    if let clamshell = overrideClamshell {
+                        clearExternalSleepPauseLocked(explicitEnable: clamshell)
+                    }
                     bumpRevLocked()
                     if cyclePhase == .holding && config.maxBatteryPercent > oldMax {
                         let telem = hardware.readTelemetry()
@@ -2306,6 +2537,9 @@ public final class DischargeController {
                             bumpRevLocked()
                         }
                     }
+                    _ = reconcileLocked()
+                } else if let clamshell = overrideClamshell {
+                    clearExternalSleepPauseLocked(explicitEnable: clamshell)
                     _ = reconcileLocked()
                 }
                 return buildStatusLocked(daemonRunning: true)
@@ -2329,6 +2563,9 @@ public final class DischargeController {
                 config = candidateConfig
                 bumpRevLocked()
             }
+            if let clamshell = overrideClamshell {
+                clearExternalSleepPauseLocked(explicitEnable: clamshell)
+            }
 
             if telem.batteryPercent > config.minBatteryPercent {
                 try enterDischargingLocked(telem: telem)
@@ -2336,15 +2573,21 @@ public final class DischargeController {
                 normalCeilingActive = false
                 controlOff = false
                 cycleTransition = nil
-                let needsRestore = telem.adapterBlocked || telem.chargeInhibited || sleepGuard.isHeld || sleepGuard.hasPendingSnapshot
+                let needsRestore = telem.adapterBlocked
+                    || telem.chargeInhibited
+                    || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
                 if needsRestore {
                     enterPendingRestoreLocked(
                         targetMode: .managed,
                         targetPhase: .recharging,
                         reason: nil,
                         atPercent: nil,
-                        preserveReason: false
+                        preserveReason: false,
+                        releaseSleepGuard: !config.clamshellKeepAwake
                     )
+                    if !pendingRestore {
+                        _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                    }
                     bumpRevLocked()
                 } else {
                     controlMode = .managed
@@ -2352,6 +2595,7 @@ public final class DischargeController {
                     pendingRestore = false
                     clearAutoRestoreRecordLocked()
                     persistRuntimeStateLocked()
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: telem)
                     bumpRevLocked()
                 }
             }
@@ -2359,6 +2603,9 @@ public final class DischargeController {
             if hasConfigOverride && candidateConfig != config {
                 try configStore.save(candidateConfig)
                 config = candidateConfig
+            }
+            if overrideClamshell != nil {
+                sleepGuardPausedByExternalClear = false
             }
             let targetEnabled = overrideNormalCeilingEnabled ?? (config.normalMaxBatteryPercent < 100)
             try transitionToNormalLocked(targetNormalEnabled: targetEnabled)
@@ -2425,12 +2672,18 @@ public final class DischargeController {
                 config = candidateConfig
                 bumpRevLocked()
             }
+            if let clamshell = overrideClamshell {
+                clearExternalSleepPauseLocked(explicitEnable: clamshell)
+            }
 
             try enterDischargingLocked(telem: telem)
         } else {
             if hasConfigOverride && candidateConfig != config {
                 try configStore.save(candidateConfig)
                 config = candidateConfig
+            }
+            if let clamshell = overrideClamshell {
+                clearExternalSleepPauseLocked(explicitEnable: clamshell)
             }
             try disableToNormalLocked()
         }
@@ -2441,12 +2694,38 @@ public final class DischargeController {
     private func reconcileLocked() -> ReconcileOutcome {
         checkHandoffExpiryLocked()
 
-        // 1. Highest priority: pendingRestore must verify CHIE=0x00, !chargeInhibited, and SleepGuard released.
+        // 1. Highest priority: pendingRestore must verify CHIE=0x00, !chargeInhibited, and SleepGuard (when releasing).
         if pendingRestore {
-            let (ok, err) = attemptFullHardwareRestoreLocked()
+            let curTelem = hardware.readTelemetry()
+            let unreadableBattery = curTelem.batteryPercent < 0
+            let thermalHazard = isOverTempOrThermalHazard(telem: curTelem, thermal: thermalStateProvider()) || !curTelem.batteryTempValid
+            var runtimeDirty = false
+            if thermalHazard {
+                thermalLockoutActive = true
+                consecutiveCoolSamples = 0
+                if autoRestoredReason == nil {
+                    autoRestoredReason = "thermal_safety"
+                    autoRestoredAtPercent = curTelem.batteryPercent >= 0 ? curTelem.batteryPercent : nil
+                    autoRestoredAtISO = isoFormatter.string(from: nowProvider())
+                    runtimeDirty = true
+                }
+            }
+            if unreadableBattery || thermalHazard || !config.clamshellKeepAwake || shuttingDown {
+                if !pendingRestoreReleaseSleepGuard {
+                    pendingRestoreReleaseSleepGuard = true
+                    runtimeDirty = true
+                }
+            }
+            if runtimeDirty {
+                persistRuntimeStateLocked()
+            }
+            let releaseSleep = pendingRestoreReleaseSleepGuard || !config.clamshellKeepAwake || shuttingDown
+            let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: releaseSleep)
             if ok {
                 pendingRestore = false
+                pendingRestoreReleaseSleepGuard = false
                 persistRuntimeStateLocked()
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
                 bumpRevLocked()
                 return .restoredPending
             }
@@ -2492,8 +2771,7 @@ public final class DischargeController {
                 let needsRestore = telem.adapterBlocked
                     || !telem.adapterControlAvailable
                     || telem.chargeInhibited
-                    || sleepGuard.isHeld
-                    || sleepGuard.hasPendingSnapshot
+                    || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
 
                 controlMode = .managed
                 cyclePhase = .recharging
@@ -2504,11 +2782,14 @@ public final class DischargeController {
 
                 if needsRestore {
                     pendingRestore = true
+                    pendingRestoreReleaseSleepGuard = !config.clamshellKeepAwake
                     persistRuntimeStateLocked()
-                    let (ok, err) = attemptFullHardwareRestoreLocked()
+                    let (ok, err) = attemptFullHardwareRestoreLocked(releaseSleepGuard: pendingRestoreReleaseSleepGuard)
                     if ok {
                         pendingRestore = false
+                        pendingRestoreReleaseSleepGuard = false
                         persistRuntimeStateLocked()
+                        _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
                         bumpRevLocked()
                         return .autoRestoredLowBattery(percent: telem.batteryPercent)
                     } else {
@@ -2517,7 +2798,9 @@ public final class DischargeController {
                     }
                 } else {
                     pendingRestore = false
+                    pendingRestoreReleaseSleepGuard = false
                     persistRuntimeStateLocked()
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: telem)
                     bumpRevLocked()
                     return .autoRestoredLowBattery(percent: telem.batteryPercent)
                 }
@@ -2534,7 +2817,8 @@ public final class DischargeController {
                                 targetPhase: .discharging,
                                 reason: nil,
                                 atPercent: nil,
-                                preserveReason: true
+                                preserveReason: true,
+                                releaseSleepGuard: !config.clamshellKeepAwake
                             )
                             bumpRevLocked()
                             return .hardwareError("Unplug AC restore verification pending")
@@ -2546,20 +2830,15 @@ public final class DischargeController {
                             targetPhase: .discharging,
                             reason: nil,
                             atPercent: nil,
-                            preserveReason: true
+                            preserveReason: true,
+                            releaseSleepGuard: !config.clamshellKeepAwake
                         )
                         bumpRevLocked()
                         return .hardwareError(error.localizedDescription)
                     }
                 }
-                if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                    if sleepGuard.release() {
-                        sleepGuardError = nil
-                        bumpRevLocked()
-                    } else {
-                        sleepGuardError = "System sleep restoration read-back pending; retrying"
-                        return .hardwareError(sleepGuardError!)
-                    }
+                if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry()) {
+                    return sgOutcome
                 }
                 return .standbyUnplugged
             }
@@ -2568,42 +2847,8 @@ public final class DischargeController {
                 try? hardware.setChargeInhibited(false)
             }
 
-            if config.clamshellKeepAwake {
-                do {
-                    try sleepGuard.acquire()
-                    if sleepGuardError != nil {
-                        sleepGuardError = nil
-                        bumpRevLocked()
-                    }
-                } catch SleepGuardError.externallyCleared {
-                    sleepGuardError = nil
-                    enterPendingRestoreLocked(
-                        targetMode: .managed,
-                        targetPhase: .recharging,
-                        reason: "external_sleep_restored",
-                        atPercent: telem.batteryPercent,
-                        preserveReason: false
-                    )
-                    bumpRevLocked()
-                    return .autoRestoredExternalSleep
-                } catch {
-                    let msg = error.localizedDescription
-                    sleepGuardError = msg
-                    enterPendingRestoreLocked(
-                        targetMode: .managed,
-                        targetPhase: .recharging,
-                        reason: "sleep_guard_failed",
-                        atPercent: telem.batteryPercent,
-                        preserveReason: false
-                    )
-                    bumpRevLocked()
-                    return .autoRestoredSleepGuardFailed(msg)
-                }
-            } else if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                    bumpRevLocked()
-                }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
 
             if !telem.adapterBlocked {
@@ -2625,10 +2870,11 @@ public final class DischargeController {
                             targetPhase: .recharging,
                             reason: nil,
                             atPercent: nil,
-                            preserveReason: true
+                            preserveReason: true,
+                            releaseSleepGuard: !config.clamshellKeepAwake
                         )
                         bumpRevLocked()
-                    } else if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+                    } else if !config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) {
                         _ = sleepGuard.release()
                     }
                     return .hardwareError(error.localizedDescription)
@@ -2646,20 +2892,13 @@ public final class DischargeController {
                     targetPhase: .recharging,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
                 bumpRevLocked()
                 return pendingRestore ? .hardwareError("Waiting for AC restoration read-back") : .restoredPending
             }
-            if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                    bumpRevLocked()
-                } else {
-                    sleepGuardError = "System sleep restoration read-back pending; retrying"
-                    return .hardwareError(sleepGuardError!)
-                }
-            }
+            let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem)
             if telem.chargeInhibited {
                 do {
                     try hardware.setChargeInhibited(false)
@@ -2669,7 +2908,7 @@ public final class DischargeController {
             }
 
             if telem.batteryPercent < 0 {
-                return .chargingToCeiling
+                return sgOutcome ?? .chargingToCeiling
             }
 
             if telem.batteryPercent >= config.maxBatteryPercent {
@@ -2683,8 +2922,8 @@ public final class DischargeController {
                 }
 
                 // Respect thermal lockout before re-engaging charge inhibit or cycling back to discharge.
-                guard thermalSafe else {
-                    return .chargingToCeiling
+                guard thermalSafe && !thermalLockoutActive else {
+                    return sgOutcome ?? .chargingToCeiling
                 }
 
                 clearAutoRestoreRecordLocked()
@@ -2719,11 +2958,12 @@ public final class DischargeController {
                     return .cycledToDischarge(percent: telem.batteryPercent)
                 }
 
-                if config.clamshellKeepAwake {
+                if config.clamshellKeepAwake && !sleepGuardPausedByExternalClear {
                     do {
                         try sleepGuard.acquire()
                         sleepGuardError = nil
                     } catch SleepGuardError.externallyCleared {
+                        sleepGuardPausedByExternalClear = true
                         sleepGuardError = nil
                         autoRestoredReason = "external_sleep_restored"
                         autoRestoredAtPercent = telem.batteryPercent
@@ -2754,9 +2994,10 @@ public final class DischargeController {
                             targetPhase: .recharging,
                             reason: nil,
                             atPercent: nil,
-                            preserveReason: true
+                            preserveReason: true,
+                            releaseSleepGuard: !config.clamshellKeepAwake
                         )
-                    } else {
+                    } else if !config.clamshellKeepAwake {
                         _ = sleepGuard.release()
                     }
                     bumpRevLocked()
@@ -2764,7 +3005,7 @@ public final class DischargeController {
                 }
             }
 
-            return .chargingToCeiling
+            return sgOutcome ?? .chargingToCeiling
 
         case .holding:
             if telem.adapterBlocked || !telem.adapterControlAvailable {
@@ -2773,30 +3014,24 @@ public final class DischargeController {
                     targetPhase: .holding,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
                 bumpRevLocked()
                 return pendingRestore ? .hardwareError("Waiting for AC restoration read-back") : .restoredPending
-            }
-            if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                    bumpRevLocked()
-                } else {
-                    sleepGuardError = "System sleep restoration read-back pending; retrying"
-                    return .hardwareError(sleepGuardError!)
-                }
             }
 
             if telem.batteryPercent < 0 {
                 if telem.chargeInhibited {
                     try? hardware.setChargeInhibited(false)
                 }
+                _ = reconcileAlwaysOnSleepGuardLocked(telem: telem)
                 return .idle
             }
 
             if config.maxBatteryPercent >= 100 {
                 _ = evaluateAndCheckThermalSafeForEntryLocked(telem: telem)
+                let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem)
                 if telem.chargeInhibited {
                     try? hardware.setChargeInhibited(false)
                 }
@@ -2806,7 +3041,7 @@ public final class DischargeController {
                     bumpRevLocked()
                     return .resumedCeilingCharge
                 }
-                return .holdingCeilingFull
+                return sgOutcome ?? .holdingCeilingFull
             }
 
             // Thermal safety check while actively holding ceiling inhibit.
@@ -2816,11 +3051,13 @@ public final class DischargeController {
                     targetPhase: .recharging,
                     reason: "thermal_safety",
                     atPercent: telem.batteryPercent,
-                    preserveReason: false
+                    preserveReason: false,
+                    releaseSleepGuard: true
                 )
                 bumpRevLocked()
                 return .autoRestoredThermalSafety
             }
+            let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem)
 
             if telem.batteryPercent <= (config.maxBatteryPercent - 3) || telem.batteryPercent <= config.minBatteryPercent {
                 if telem.chargeInhibited {
@@ -2846,7 +3083,7 @@ public final class DischargeController {
                         return .hardwareError(error.localizedDescription)
                     }
                 }
-                return .holdingCeilingPassthrough
+                return sgOutcome ?? .holdingCeilingPassthrough
             }
 
             if telem.smcAvailable {
@@ -2855,7 +3092,7 @@ public final class DischargeController {
                 persistRuntimeStateLocked()
                 bumpRevLocked()
             }
-            return .holdingCeilingPassthrough
+            return sgOutcome ?? .holdingCeilingPassthrough
 
         case .idle:
             controlMode = .normal
@@ -2873,18 +3110,24 @@ public final class DischargeController {
             normalCeilingActive = false
             let needsRestore = telem.adapterBlocked
                 || telem.chargeInhibited
-                || sleepGuard.isHeld
-                || sleepGuard.hasPendingSnapshot
+                || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
             if needsRestore {
                 enterPendingRestoreLocked(
                     targetMode: .normal,
                     targetPhase: .idle,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
+                if !pendingRestore {
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                }
                 bumpRevLocked()
                 return pendingRestore ? .hardwareError("Waiting for AC restoration read-back") : .restoredPending
+            }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
             return .idle
         }
@@ -2899,7 +3142,8 @@ public final class DischargeController {
                 targetPhase: .idle,
                 reason: "thermal_safety",
                 atPercent: telem.batteryPercent >= 0 ? telem.batteryPercent : nil,
-                preserveReason: false
+                preserveReason: false,
+                releaseSleepGuard: true
             )
             bumpRevLocked()
             return .autoRestoredThermalSafety
@@ -2909,11 +3153,11 @@ public final class DischargeController {
 
         if !telem.physicallyPluggedIn || telem.batteryPercent < 0 || telem.batteryPercent <= Self.normalHardSafetyFloorPercent {
             let wasActive = normalCeilingActive
+            let releaseSleep = (telem.batteryPercent < 0) || !config.clamshellKeepAwake
             let needsRestore = wasActive
                 || telem.adapterBlocked
                 || telem.chargeInhibited
-                || sleepGuard.isHeld
-                || sleepGuard.hasPendingSnapshot
+                || (releaseSleep && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot))
             if needsRestore {
                 normalCeilingActive = false
                 let reason: String? = (telem.batteryPercent < 0 && (wasActive || telem.adapterBlocked)) ? "battery_unreadable" : nil
@@ -2922,15 +3166,22 @@ public final class DischargeController {
                     targetPhase: .idle,
                     reason: reason,
                     atPercent: nil,
-                    preserveReason: reason == nil
+                    preserveReason: reason == nil,
+                    releaseSleepGuard: releaseSleep
                 )
                 if !pendingRestore {
                     lastNormalChieToggleUptime = nil
+                    if !releaseSleep {
+                        _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                    }
                 }
                 bumpRevLocked()
                 return pendingRestore
                     ? .hardwareError("Normal ceiling safety restore pending read-back")
                     : .normalCeilingSafetyRestored
+            }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
             return .idle
         }
@@ -2945,24 +3196,18 @@ public final class DischargeController {
                     targetPhase: .idle,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
                 bumpRevLocked()
                 return pendingRestore ? .hardwareError("Waiting for AC restoration read-back") : .restoredPending
             }
-            if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                    bumpRevLocked()
-                } else {
-                    sleepGuardError = "System sleep restoration read-back pending; retrying"
-                    return .hardwareError(sleepGuardError!)
-                }
-            }
+            let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem)
 
             let shouldHold = ((telem.batteryPercent >= ceiling)
                 || (normalCeilingActive && telem.batteryPercent > resumeThreshold))
                 && thermalSafeForEntry
+                && !thermalLockoutActive
 
             if shouldHold {
                 if shuttingDown || frozenForLifecycle {
@@ -2996,7 +3241,8 @@ public final class DischargeController {
                             targetPhase: .idle,
                             reason: nil,
                             atPercent: nil,
-                            preserveReason: true
+                            preserveReason: true,
+                            releaseSleepGuard: !config.clamshellKeepAwake
                         )
                         bumpRevLocked()
                         return .hardwareError(error.localizedDescription)
@@ -3007,22 +3253,26 @@ public final class DischargeController {
                     bumpRevLocked()
                     return .normalCeilingResumedCharge
                 }
-                return wasActive ? .normalCeilingResumedCharge : .idle
+                return wasActive ? .normalCeilingResumedCharge : (sgOutcome ?? .idle)
             }
         }
 
         if !telem.smcAvailable || !telem.adapterControlAvailable {
-            if normalCeilingActive || telem.adapterBlocked || sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+            if normalCeilingActive || telem.adapterBlocked || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot)) {
                 normalCeilingActive = false
                 enterPendingRestoreLocked(
                     targetMode: .normal,
                     targetPhase: .idle,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
                 bumpRevLocked()
                 return .hardwareError("Unable to verify SMC adapter control capability; restoring AC")
+            }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
             return .idle
         }
@@ -3043,49 +3293,14 @@ public final class DischargeController {
             if !normalCeilingActive && !bypassCooldown,
                let last = lastNormalChieToggleUptime,
                (uptimeProvider() - last) < Self.normalChieCooldownSeconds {
+                if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                    return sgOutcome
+                }
                 return .idle
             }
 
-            if config.clamshellKeepAwake {
-                do {
-                    try sleepGuard.acquire()
-                    if sleepGuardError != nil {
-                        sleepGuardError = nil
-                        bumpRevLocked()
-                    }
-                } catch SleepGuardError.externallyCleared {
-                    sleepGuardError = nil
-                    normalCeilingActive = false
-                    enterPendingRestoreLocked(
-                        targetMode: .normal,
-                        targetPhase: .idle,
-                        reason: "external_sleep_restored",
-                        atPercent: telem.batteryPercent,
-                        preserveReason: false
-                    )
-                    bumpRevLocked()
-                    return .autoRestoredExternalSleep
-                } catch {
-                    let msg = error.localizedDescription
-                    sleepGuardError = msg
-                    normalCeilingActive = false
-                    if telem.adapterBlocked {
-                        enterPendingRestoreLocked(
-                            targetMode: .normal,
-                            targetPhase: .idle,
-                            reason: "sleep_guard_failed",
-                            atPercent: telem.batteryPercent,
-                            preserveReason: false
-                        )
-                    }
-                    bumpRevLocked()
-                    return .autoRestoredSleepGuardFailed(msg)
-                }
-            } else if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
-                if sleepGuard.release() {
-                    sleepGuardError = nil
-                    bumpRevLocked()
-                }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
 
             if !telem.adapterBlocked {
@@ -3113,10 +3328,11 @@ public final class DischargeController {
                             targetPhase: .idle,
                             reason: nil,
                             atPercent: nil,
-                            preserveReason: true
+                            preserveReason: true,
+                            releaseSleepGuard: !config.clamshellKeepAwake
                         )
                         bumpRevLocked()
-                    } else if sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+                    } else if !config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot) {
                         _ = sleepGuard.release()
                     }
                     return .hardwareError(error.localizedDescription)
@@ -3134,35 +3350,8 @@ public final class DischargeController {
                 if !bypassCooldown && thermalSafeForEntry,
                    let last = lastNormalChieToggleUptime,
                    (uptimeProvider() - last) < Self.normalChieCooldownSeconds {
-                    if config.clamshellKeepAwake {
-                        do {
-                            try sleepGuard.acquire()
-                        } catch SleepGuardError.externallyCleared {
-                            sleepGuardError = nil
-                            normalCeilingActive = false
-                            enterPendingRestoreLocked(
-                                targetMode: .normal,
-                                targetPhase: .idle,
-                                reason: "external_sleep_restored",
-                                atPercent: telem.batteryPercent,
-                                preserveReason: false
-                            )
-                            bumpRevLocked()
-                            return .autoRestoredExternalSleep
-                        } catch {
-                            let msg = error.localizedDescription
-                            sleepGuardError = msg
-                            normalCeilingActive = false
-                            enterPendingRestoreLocked(
-                                targetMode: .normal,
-                                targetPhase: .idle,
-                                reason: "sleep_guard_failed",
-                                atPercent: telem.batteryPercent,
-                                preserveReason: false
-                            )
-                            bumpRevLocked()
-                            return .autoRestoredSleepGuardFailed(msg)
-                        }
+                    if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                        return sgOutcome
                     }
                     return .normalCeilingSailingBlock
                 }
@@ -3173,10 +3362,12 @@ public final class DischargeController {
                     targetPhase: .idle,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
                 if !pendingRestore {
                     lastNormalChieToggleUptime = uptimeProvider()
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
                     bumpRevLocked()
                     return .normalCeilingResumedCharge
                 }
@@ -3184,16 +3375,23 @@ public final class DischargeController {
                 return .hardwareError("Normal ceiling AC restore pending read-back")
             }
 
-            if telem.adapterBlocked || sleepGuard.isHeld || sleepGuard.hasPendingSnapshot {
+            if telem.adapterBlocked || (!config.clamshellKeepAwake && (sleepGuard.isHeld || sleepGuard.hasPendingSnapshot)) {
                 enterPendingRestoreLocked(
                     targetMode: .normal,
                     targetPhase: .idle,
                     reason: nil,
                     atPercent: nil,
-                    preserveReason: true
+                    preserveReason: true,
+                    releaseSleepGuard: !config.clamshellKeepAwake
                 )
+                if !pendingRestore {
+                    _ = reconcileAlwaysOnSleepGuardLocked(telem: hardware.readTelemetry())
+                }
                 bumpRevLocked()
                 return pendingRestore ? .hardwareError("Waiting for AC restoration read-back") : .restoredPending
+            }
+            if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
+                return sgOutcome
             }
             return .idle
         }

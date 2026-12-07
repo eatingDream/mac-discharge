@@ -314,8 +314,8 @@ struct SettingsView: View {
                 id: "set-clamshell",
                 title: prefs.t("合盖保持唤醒", "Keep Awake Closed"),
                 hint: prefs.t(
-                    "\(sleepDetail.map { "\($0)。" } ?? "")右侧开关控制是否由 MacDischarge 在阻断供电期间自动托管防休眠，恢复供电后自动还原（不覆盖外部常驻设置）",
-                    "\(sleepDetail.map { "\($0). " } ?? "")Toggle controls whether MacDischarge auto-manages sleep prevention while AC input is blocked without clobbering external settings"
+                    "\(sleepDetail.map { "\($0)。" } ?? "")右侧开关控制是否由 MacDischarge 全天候托管合盖防休眠（插电、电池及各控电模式下均生效；不覆盖外部常驻设置，关闭或退出后自动还原）",
+                    "\(sleepDetail.map { "\($0). " } ?? "")Toggle controls whether MacDischarge manages keep-awake closed 24/7 across AC, battery, and all power modes without clobbering external settings"
                 ),
                 badge: sleepBadge,
                 isOn: vm.status?.clamshellKeepAwake ?? false,

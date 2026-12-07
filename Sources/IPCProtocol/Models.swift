@@ -657,7 +657,7 @@ public struct PowerStatus: Codable, Equatable {
         case .activeExternalUnmanaged:
             return lang == .zh ? "已生效 · 外部开启" : "Active · External"
         case .standbyManaged:
-            return lang == .zh ? "待命 · 放电托管" : "Standby · Managed"
+            return lang == .zh ? "待命 · 本机托管" : "Standby · Managed"
         case .offUnmanaged:
             return lang == .zh ? "未开启 · 未托管" : "Off · Unmanaged"
         }
@@ -667,20 +667,20 @@ public struct PowerStatus: Codable, Equatable {
         switch clamshellSleepDisplayState {
         case .activeManaged:
             return lang == .zh
-                ? "已生效 · 本服务托管中（恢复供电后自动还原系统休眠）"
-                : "Active · Managed by MacDischarge (restores on AC)"
+                ? "已生效 · 本服务全天候托管中（关闭开关或退出服务后自动还原系统休眠）"
+                : "Active · Managed 24/7 by MacDischarge (restores when turned off or on exit)"
         case .activeExternalManagedOn:
             return lang == .zh
-                ? "已生效 · 外部已开启（本服务托管已开，不覆盖外部设置）"
-                : "Active · External owner (managed toggle on, non-clobbering)"
+                ? "已生效 · 外部已开启（本服务全天候托管已开，不覆盖外部设置）"
+                : "Active · External owner (24/7 managed toggle on, non-clobbering)"
         case .activeExternalUnmanaged:
             return lang == .zh
                 ? "已生效 · 外部开启（未由本服务托管）"
                 : "Active · External owner (not managed by MacDischarge)"
         case .standbyManaged:
             return lang == .zh
-                ? "当前未生效 · 已开启放电托管（阻断供电时自动接管）"
-                : "Standby · Managed by MacDischarge (activates while blocking AC)"
+                ? "当前未生效 · 已开启全天候托管（因高温保护、外部恢复休眠或异常待恢复而暂缓）"
+                : "Standby · 24/7 keep-awake enabled (paused by thermal guard, external sleep restore, or pending retry)"
         case .offUnmanaged:
             return lang == .zh
                 ? "未开启 · 未托管（合盖正常休眠）"
