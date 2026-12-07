@@ -1686,13 +1686,13 @@ private enum WatchdogTestCases {
         _ = try ctrl2.restoreAndStop()
         check(sb.sleepDisabled == false && !sg2.isHeld, "restoreAndStop always releases owned SleepDisabled")
 
-        // 7. Delayed powerd propagation wait + snapshot preservation across transient read-back lag
+        // 7. Delayed powerd propagation wait + strict snapshot cleanup on unverified write
         var fakeNow: TimeInterval = 100.0
         var reads = 0
         var sleepCount = 0
         let propagated = LiveSleepSettingBackend.waitForPropagation(
             expected: true,
-            timeout: 1.5,
+            timeout: 2.0,
             pollInterval: 0.025,
             uptime: { fakeNow },
             sleep: { dt in
@@ -1720,8 +1720,8 @@ private enum WatchdogTestCases {
         )
         check(timedOut == false && timeoutReads >= 3, "waitForPropagation stops cleanly after timeout on persistent mismatch")
 
-        // If pmset exits 0 but read-back lags past timeout, snapshot is kept so a late commit
-        // is still recognized as owned by MacDischarge rather than an external actor.
+        // If SleepDisabled is still false even after settle wait, remove the unverified snapshot
+        // so a later external sleep manager is never misattributed as owned by MacDischarge.
         let lagBackend = MockSleepBackend()
         let lagSnap = NSTemporaryDirectory() + "md-lag-\(UUID().uuidString).json"
         defer { try? FileManager.default.removeItem(atPath: lagSnap) }
@@ -1733,11 +1733,12 @@ private enum WatchdogTestCases {
         } catch SleepGuardError.readbackMismatch(expected: true, actual: false) {
             sawMismatch = true
         }
-        check(sawMismatch && FileManager.default.fileExists(atPath: lagSnap), "readbackMismatch preserves ownership snapshot")
-        lagBackend.sleepDisabled = true // simulate late powerd commit
+        check(sawMismatch && !FileManager.default.fileExists(atPath: lagSnap), "readbackMismatch with SleepDisabled=false cleans up unverified snapshot")
+        lagBackend.sleepDisabled = true // simulate external manager enabling SleepDisabled later
         try lagSG.acquire()
-        check(lagSG.isHeld && lagSG.ownsSleepDisabled, "late powerd commit after readbackMismatch reclaims verified ownership")
-        check(lagSG.release() && lagBackend.sleepDisabled == false && !FileManager.default.fileExists(atPath: lagSnap), "reclaimed ownership releases SleepDisabled cleanly")
+        check(lagSG.isHeld && !lagSG.ownsSleepDisabled, "subsequent external SleepDisabled is NOT misattributed as self-owned")
+        lagBackend.sleepDisabled = false
+        _ = lagSG.release()
 
         // Actual pmset execution failure while SleepDisabled stays false still cleans up snapshot
         lagBackend.failNextSet = true
@@ -1748,6 +1749,138 @@ private enum WatchdogTestCases {
             sawPmsetFail = true
         }
         check(sawPmsetFail && !FileManager.default.fileExists(atPath: lagSnap), "pmsetFailed cleans up unused snapshot")
+
+        // 8. External-clear pause survives daemon restart and does NOT re-force SleepDisabled=1
+        let rtExt = InMemoryRuntimeStateStore()
+        let sbExt = MockSleepBackend()
+        let snapExt = NSTemporaryDirectory() + "md-ext-restart-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapExt) }
+        let hwExt = MockHardware()
+        hwExt.telemetry.physicallyPluggedIn = false
+        hwExt.telemetry.externalConnected = false
+        hwExt.telemetry.rawExternalConnected = false
+        hwExt.telemetry.batteryPercent = 70
+        let ctrlExt1 = DischargeController(
+            hardware: hwExt,
+            sleepGuard: SleepGuard(backend: sbExt, snapshotPath: snapExt, bootUUIDProvider: { "BOOT-EXT" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtExt
+        )
+        ctrlExt1.startup()
+        check(sbExt.sleepDisabled == true, "initial 24/7 keep-awake acquired before external clear")
+        sbExt.sleepDisabled = false
+        let writesBeforeExtRestart = sbExt.writeHistory.count
+        check(ctrlExt1.reconcileTick() == .autoRestoredExternalSleep, "external clear detected in normal mode")
+        let ctrlExt2 = DischargeController(
+            hardware: hwExt,
+            sleepGuard: SleepGuard(backend: sbExt, snapshotPath: snapExt, bootUUIDProvider: { "BOOT-EXT" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtExt
+        )
+        ctrlExt2.startup()
+        _ = ctrlExt2.reconcileTick()
+        check(sbExt.sleepDisabled == false && sbExt.writeHistory.count == writesBeforeExtRestart, "external-clear pause survives daemon restart without re-forcing pmset")
+        _ = try ctrlExt2.updateConfig(clamshellKeepAwake: true)
+        check(sbExt.sleepDisabled == true && ctrlExt2.status().autoRestoredReason == nil, "explicit re-enable clears external_sleep_restored and re-acquires")
+
+        // 9. Interrupted restoreAndStop persists pendingRestoreReleaseSleepGuard across restart
+        let rtStop = InMemoryRuntimeStateStore()
+        let sbStop = MockSleepBackend()
+        let snapStop = NSTemporaryDirectory() + "md-stop-restart-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapStop) }
+        let hwStop = MockHardware()
+        hwStop.telemetry.batteryPercent = 65
+        let ctrlStop1 = DischargeController(
+            hardware: hwStop,
+            sleepGuard: SleepGuard(backend: sbStop, snapshotPath: snapStop, bootUUIDProvider: { "BOOT-STOP" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStop
+        )
+        ctrlStop1.startup()
+        check(sbStop.sleepDisabled == true, "keep-awake held before interrupted restoreAndStop")
+        sbStop.failNextSet = true
+        var stopThrew = false
+        do {
+            _ = try ctrlStop1.restoreAndStop()
+        } catch {
+            stopThrew = true
+        }
+        check(stopThrew && sbStop.sleepDisabled == true, "restoreAndStop fails closed and keeps pendingRestore when SleepGuard release fails")
+        let ctrlStop2 = DischargeController(
+            hardware: hwStop,
+            sleepGuard: SleepGuard(backend: sbStop, snapshotPath: snapStop, bootUUIDProvider: { "BOOT-STOP" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtStop
+        )
+        ctrlStop2.startup()
+        check(sbStop.sleepDisabled == false && !ctrlStop2.status().pendingRestore, "restarted daemon honors persisted pendingRestoreReleaseSleepGuard")
+        check(rtStop.stored?.pendingRestore == false && rtStop.stored?.pendingRestoreReleaseSleepGuard == false, "pendingRestoreReleaseSleepGuard cleared after completion")
+
+        // 10. Toggle clamshellKeepAwake OFF while AC is actively blocked immediately releases SleepGuard
+        let hwBlk = MockHardware()
+        hwBlk.telemetry.batteryPercent = 65
+        let sbBlk = MockSleepBackend()
+        let snapBlk = NSTemporaryDirectory() + "md-blk-off-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapBlk) }
+        let ctrlBlk = DischargeController(
+            hardware: hwBlk,
+            sleepGuard: SleepGuard(backend: sbBlk, snapshotPath: snapBlk, bootUUIDProvider: { "BOOT-BLK" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 80, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        _ = try ctrlBlk.setEnabled(true)
+        check(hwBlk.telemetry.adapterBlocked && sbBlk.sleepDisabled == true, "discharging holds both AC block and SleepGuard")
+        let stToggleOffWhileBlocked = try ctrlBlk.updateConfig(clamshellKeepAwake: false)
+        check(hwBlk.telemetry.adapterBlocked && !stToggleOffWhileBlocked.sleepDisabledActive && !sbBlk.sleepDisabled, "toggling clamshellKeepAwake OFF while AC blocked immediately releases SleepGuard")
+
+        // 11. Persistent SleepGuard failure does NOT block passthrough charge-limit control
+        let hwLim = MockHardware()
+        hwLim.telemetry.chargeInhibitAvailable = true
+        hwLim.telemetry.batteryPercent = 85
+        let sbLim = MockSleepBackend()
+        let snapLim = NSTemporaryDirectory() + "md-lim-fail-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapLim) }
+        try Data("corrupt-snapshot".utf8).write(to: URL(fileURLWithPath: snapLim))
+        let ctrlLim = DischargeController(
+            hardware: hwLim,
+            sleepGuard: SleepGuard(backend: sbLim, snapshotPath: snapLim, bootUUIDProvider: { "BOOT-LIM" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 80, normalMaxBatteryPercent: 80, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        ctrlLim.startup()
+        let outLim = ctrlLim.reconcileTick()
+        check(hwLim.telemetry.chargeInhibited && outLim == .normalCeilingHoldingPassthrough, "persistent SleepGuard error must NOT block normal passthrough charge ceiling")
+
+        // 12. Thermal hazard during pendingRestore retry releases SleepGuard once AC is confirmed even if chargeInhibit restore fails
+        let hwPen = MockHardware()
+        hwPen.telemetry.chargeInhibitAvailable = true
+        hwPen.telemetry.batteryPercent = 78
+        let sbPen = MockSleepBackend()
+        let snapPen = NSTemporaryDirectory() + "md-pen-therm-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapPen) }
+        let ctrlPen = DischargeController(
+            hardware: hwPen,
+            sleepGuard: SleepGuard(backend: sbPen, snapshotPath: snapPen, bootUUIDProvider: { "BOOT-PEN" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 80, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        ctrlPen.startup()
+        hwPen.telemetry.chargeInhibited = true
+        check(sbPen.sleepDisabled == true, "keep-awake active before pendingRestore")
+        hwPen.failNextInhibitClear = true
+        _ = try? ctrlPen.forceRecharge()
+        check(ctrlPen.status().pendingRestore && sbPen.sleepDisabled == true, "pendingRestore active with keep-awake retained before thermal hazard")
+        hwPen.telemetry.batteryTempC = 46.0
+        hwPen.failNextInhibitClear = true
+        _ = ctrlPen.reconcileTick()
+        check(ctrlPen.status().pendingRestore && sbPen.sleepDisabled == false, "thermal hazard during pendingRestore retry releases SleepGuard after AC confirmation even if chargeInhibit restore keeps failing")
     }
 
     static func liveHardwareReadOnlyProbeIfEnabled() throws {

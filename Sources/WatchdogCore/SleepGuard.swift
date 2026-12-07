@@ -56,7 +56,7 @@ public final class LiveSleepSettingBackend: SleepSettingBackend {
     private let settleTimeout: TimeInterval
     private let pollInterval: TimeInterval
 
-    public init(settleTimeout: TimeInterval = 1.5, pollInterval: TimeInterval = 0.025) {
+    public init(settleTimeout: TimeInterval = 2.0, pollInterval: TimeInterval = 0.025) {
         self.settleTimeout = settleTimeout
         self.pollInterval = pollInterval
     }
@@ -332,11 +332,7 @@ public final class SleepGuard: SleepGuardProtocol {
                 throw SleepGuardError.readbackMismatch(expected: true, actual: after)
             }
         } catch {
-            if case SleepGuardError.readbackMismatch = error {
-                // Keep snapshot when pmset exited 0 and only read-back lagged behind powerd:
-                // if powerd commits SleepDisabled=true moments later, the next acquire()
-                // reclaims verified ownership instead of misclassifying our write as external.
-            } else if backend.readSleepDisabled() == false {
+            if backend.readSleepDisabled() == false {
                 try? FileManager.default.removeItem(at: url)
             }
             throw error
