@@ -308,16 +308,18 @@ private enum WatchdogTestCases {
 
         check(ctrl.reconcileTick() == .restoredPending, "tick must retry and confirm restore")
         check(ctrl.status().pendingRestore == false && !hw.telemetry.adapterBlocked, "pendingRestore must clear")
-        check(!sg.isHeld && sb.sleepDisabled == false, "SleepGuard must release after AC restore confirmed")
+        check(sg.isHeld && sb.sleepDisabled == true, "24/7 clamshellKeepAwake stays held after AC restore confirmed")
 
+        // Turning clamshellKeepAwake off while AC restore is still pending MUST keep SleepGuard held until AC unblock succeeds.
         _ = try ctrl.setEnabled(true)
         hw.failNextRestore = true
         hw.telemetry.batteryPercent = 20
         _ = ctrl.reconcileTick()
         check(ctrl.status().pendingRestore == true, "failed low-battery restore must enter pendingRestore")
         check(sg.isHeld && sb.sleepDisabled == true, "SleepGuard MUST stay held until low-battery restore succeeds")
-        check(ctrl.reconcileTick() == .restoredPending, "retry tick restores AC")
-        check(!sg.isHeld && sb.sleepDisabled == false, "SleepGuard released after retry succeeds")
+        _ = try ctrl.updateConfig(clamshellKeepAwake: false)
+        check(ctrl.status().pendingRestore == false && !hw.telemetry.adapterBlocked, "retry restores AC")
+        check(!sg.isHeld && sb.sleepDisabled == false, "SleepGuard released after AC restore confirmed with toggle off")
     }
 
     static func ambiguousBlockFailureAndStartupUnreadableAdapter() throws {
@@ -341,7 +343,9 @@ private enum WatchdogTestCases {
         check(ctrl.status().pendingRestore == true, "ambiguous block failure must enter pendingRestore")
         check(sb.sleepDisabled == true, "SleepGuard must remain held while pendingRestore")
         check(ctrl.reconcileTick() == .restoredPending, "reconcile recovers ambiguous block")
-        check(!hw.telemetry.adapterBlocked && sb.sleepDisabled == false, "recovered cleanly")
+        check(!hw.telemetry.adapterBlocked && sb.sleepDisabled == true, "AC recovered cleanly while 24/7 clamshellKeepAwake remains held")
+        _ = try ctrl.updateConfig(clamshellKeepAwake: false)
+        check(sb.sleepDisabled == false, "turning clamshellKeepAwake off releases SleepGuard cleanly")
 
         hw.telemetry.adapterControlAvailable = false
         hw.telemetry.adapterBlocked = true
@@ -662,7 +666,7 @@ private enum WatchdogTestCases {
         c1.startup()
         check(c1.status().controlMode == .managed && c1.status().cyclePhase == .recharging, "cold boot <= min+2 must shift to managed/recharging")
         check(c1.status().autoRestoredReason == "cold_boot_low_margin" && c1.status().autoRestoredAtPercent == 22, "cold boot low margin records cold_boot_low_margin")
-        check(!hw.telemetry.adapterBlocked && !sb.sleepDisabled, "CHIE=0x00 and SleepGuard released")
+        check(!hw.telemetry.adapterBlocked && sb.sleepDisabled, "CHIE=0x00 restored while 24/7 clamshellKeepAwake stays held")
 
         // Cold boot at batt <= min (19%) records "low_battery_floor"
         let rtFloor = InMemoryRuntimeStateStore(stored: RuntimeState(controlMode: .managed, cyclePhase: .discharging))
@@ -850,7 +854,7 @@ private enum WatchdogTestCases {
             expectedInstanceId: "inst-cfg-1",
             expectedStateRev: validRev
         )
-        check(st1.cyclePhase == .recharging && !hw.telemetry.adapterBlocked && !sb.sleepDisabled, "raising min >= batt immediately switches to recharging and restores AC")
+        check(st1.cyclePhase == .recharging && !hw.telemetry.adapterBlocked && sb.sleepDisabled, "raising min >= batt immediately switches to recharging and restores AC while keeping 24/7 keep-awake")
 
         hw.telemetry.batteryPercent = 88
         let st2 = try ctrl.updateConfig(maxBatteryPercent: 85)
@@ -896,7 +900,7 @@ private enum WatchdogTestCases {
         hw.telemetry.batteryPercent = 92
         check(ctrl.reconcileTick() == .normalCeilingSailingBlock && hw.telemetry.adapterBlocked, "60s cooldown prevents rapid disengage")
         fakeUptime += 45.0
-        check(ctrl.reconcileTick() == .normalCeilingResumedCharge && !hw.telemetry.adapterBlocked && !sg.isHeld, "disengages after 60s cooldown")
+        check(ctrl.reconcileTick() == .normalCeilingResumedCharge && !hw.telemetry.adapterBlocked && sg.isHeld, "disengages CHIE after 60s cooldown while 24/7 keep-awake remains held")
 
         // Symmetric forceRecharge & forceDischarge
         hw.telemetry.batteryPercent = 55
@@ -1592,6 +1596,160 @@ private enum WatchdogTestCases {
         check(stCeiling.physicalPowerFlow == .dischargingOrBlocked, "discharging from ceiling is red flow")
     }
 
+    static func alwaysOnClamshellKeepAwakeLifecycle() throws {
+        let hw = MockHardware()
+        hw.telemetry.physicallyPluggedIn = false
+        hw.telemetry.externalConnected = false
+        hw.telemetry.rawExternalConnected = false
+        hw.telemetry.acPresentFlag = false
+        hw.telemetry.isCharging = false
+        hw.telemetry.batteryPercent = 64
+        hw.telemetry.batteryTempC = 31.5
+
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-247-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let currentThermal: ProcessInfo.ThermalState = .nominal
+        let sg = SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-247" })
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: sg,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 95, clamshellKeepAwake: false)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            thermalStateProvider: { currentThermal }
+        )
+        ctrl.startup()
+        check(!ctrl.status().sleepDisabledActive && !ctrl.status().sleepGuardHeldByUs, "starts off when toggle is false")
+
+        // 1. Turning clamshellKeepAwake ON while unplugged immediately engages SleepDisabled=1
+        let stOn = try ctrl.updateConfig(clamshellKeepAwake: true)
+        check(
+            stOn.clamshellKeepAwake
+                && stOn.sleepDisabledActive
+                && stOn.sleepGuardHeldByUs
+                && stOn.clamshellSleepDisplayState == .activeManaged
+                && sb.sleepDisabled == true,
+            "unplugged battery toggle ON immediately activates 24/7 keep-awake"
+        )
+
+        // 2. Stays active across managed/discharging unplugged, off (controlOff), and normal modes
+        _ = try ctrl.setMode(.managed)
+        _ = ctrl.reconcileTick()
+        check(ctrl.status().sleepDisabledActive && ctrl.status().sleepGuardHeldByUs, "stays active unplugged in managed mode")
+        _ = try ctrl.setEnabled(false)
+        check(ctrl.status().controlOff && ctrl.status().sleepDisabledActive && ctrl.status().sleepGuardHeldByUs, "stays active when power control is off")
+
+        // 3. Thermal emergency (>= 45°C) while unplugged releases SleepDisabled fail-closed; 2 cool samples re-arm it
+        hw.telemetry.batteryTempC = 45.5
+        check(ctrl.reconcileTick() == .autoRestoredThermalSafety, "thermal cutoff fires even when unplugged while holding 24/7 keep-awake")
+        check(!sb.sleepDisabled && !sg.isHeld && ctrl.status().clamshellSleepDisplayState == .standbyManaged, "thermal cutoff releases SleepDisabled and shows standbyManaged")
+
+        hw.telemetry.batteryTempC = 39.0
+        _ = ctrl.reconcileTick() // cool sample 1
+        check(!sb.sleepDisabled, "still in thermal hysteresis after 1 cool sample")
+        _ = ctrl.reconcileTick() // cool sample 2 -> clears lockout & re-acquires!
+        check(sb.sleepDisabled && sg.ownsSleepDisabled, "24/7 keep-awake re-engages automatically after thermal cool-down")
+
+        // 4. Mid-session external clear pauses without re-forcing pmset; explicit set_config(true) re-arms it
+        sb.sleepDisabled = false
+        let writesBeforeExternal = sb.writeHistory.count
+        check(ctrl.reconcileTick() == .autoRestoredExternalSleep, "external clear detected while unplugged")
+        check(!sb.sleepDisabled && sb.writeHistory.count == writesBeforeExternal, "must NOT re-force pmset after external clear")
+        _ = ctrl.reconcileTick()
+        check(!sb.sleepDisabled && sb.writeHistory.count == writesBeforeExternal, "subsequent tick also stays paused without re-forcing pmset")
+
+        let stRearmed = try ctrl.updateConfig(clamshellKeepAwake: true)
+        check(stRearmed.sleepDisabledActive && stRearmed.sleepGuardHeldByUs && sb.sleepDisabled, "explicit clamshellKeepAwake=true re-arms after external clear")
+
+        // 5. Hot-upgrade handoff while unplugged preserves SleepDisabled=1 without blip
+        _ = try ctrl.prepareForUpgrade(ttlSeconds: 30)
+        ctrl.shutdown()
+        check(sb.sleepDisabled == true, "hot-upgrade handoff preserves 24/7 SleepDisabled across restart")
+
+        // 6. Toggle OFF releases immediately; ordinary shutdown / restoreAndStop also always release
+        let sg2 = SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-247" })
+        let ctrl2 = DischargeController(
+            hardware: hw,
+            sleepGuard: sg2,
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 10, maxBatteryPercent: 80, normalMaxBatteryPercent: 95, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore(),
+            thermalStateProvider: { currentThermal }
+        )
+        ctrl2.startup()
+        check(ctrl2.status().sleepDisabledActive && ctrl2.status().sleepGuardHeldByUs, "new daemon reclaims owned 24/7 SleepDisabled cleanly")
+        let stOff = try ctrl2.updateConfig(clamshellKeepAwake: false)
+        check(!stOff.sleepDisabledActive && !stOff.sleepGuardHeldByUs && !sb.sleepDisabled, "toggle OFF immediately releases SleepDisabled")
+        _ = try ctrl2.updateConfig(clamshellKeepAwake: true)
+        check(sb.sleepDisabled == true, "re-enabled before restoreAndStop")
+        _ = try ctrl2.restoreAndStop()
+        check(sb.sleepDisabled == false && !sg2.isHeld, "restoreAndStop always releases owned SleepDisabled")
+
+        // 7. Delayed powerd propagation wait + snapshot preservation across transient read-back lag
+        var fakeNow: TimeInterval = 100.0
+        var reads = 0
+        var sleepCount = 0
+        let propagated = LiveSleepSettingBackend.waitForPropagation(
+            expected: true,
+            timeout: 1.5,
+            pollInterval: 0.025,
+            uptime: { fakeNow },
+            sleep: { dt in
+                sleepCount += 1
+                fakeNow += dt
+            },
+            read: {
+                reads += 1
+                return reads >= 3
+            }
+        )
+        check(propagated == true && reads == 3 && sleepCount == 2, "waitForPropagation polls until powerd commits SleepDisabled")
+
+        var timeoutReads = 0
+        let timedOut = LiveSleepSettingBackend.waitForPropagation(
+            expected: true,
+            timeout: 0.06,
+            pollInterval: 0.025,
+            uptime: { fakeNow },
+            sleep: { dt in fakeNow += dt },
+            read: {
+                timeoutReads += 1
+                return false
+            }
+        )
+        check(timedOut == false && timeoutReads >= 3, "waitForPropagation stops cleanly after timeout on persistent mismatch")
+
+        // If pmset exits 0 but read-back lags past timeout, snapshot is kept so a late commit
+        // is still recognized as owned by MacDischarge rather than an external actor.
+        let lagBackend = MockSleepBackend()
+        let lagSnap = NSTemporaryDirectory() + "md-lag-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: lagSnap) }
+        let lagSG = SleepGuard(backend: lagBackend, snapshotPath: lagSnap, bootUUIDProvider: { "BOOT-LAG" })
+        lagBackend.ignoreNextSet = true
+        var sawMismatch = false
+        do {
+            try lagSG.acquire()
+        } catch SleepGuardError.readbackMismatch(expected: true, actual: false) {
+            sawMismatch = true
+        }
+        check(sawMismatch && FileManager.default.fileExists(atPath: lagSnap), "readbackMismatch preserves ownership snapshot")
+        lagBackend.sleepDisabled = true // simulate late powerd commit
+        try lagSG.acquire()
+        check(lagSG.isHeld && lagSG.ownsSleepDisabled, "late powerd commit after readbackMismatch reclaims verified ownership")
+        check(lagSG.release() && lagBackend.sleepDisabled == false && !FileManager.default.fileExists(atPath: lagSnap), "reclaimed ownership releases SleepDisabled cleanly")
+
+        // Actual pmset execution failure while SleepDisabled stays false still cleans up snapshot
+        lagBackend.failNextSet = true
+        var sawPmsetFail = false
+        do {
+            try lagSG.acquire()
+        } catch SleepGuardError.pmsetFailed {
+            sawPmsetFail = true
+        }
+        check(sawPmsetFail && !FileManager.default.fileExists(atPath: lagSnap), "pmsetFailed cleans up unused snapshot")
+    }
+
     static func liveHardwareReadOnlyProbeIfEnabled() throws {
         guard ProcessInfo.processInfo.environment["MAC_DISCHARGE_LIVE_HW"] == "1" else {
             return
@@ -1718,7 +1876,7 @@ private enum WatchdogTestCases {
             (true, true, true, .activeManaged, "Active · Managed", "已生效 · 本机托管"),
             (true, false, true, .activeExternalManagedOn, "Active · External", "已生效 · 外部常驻"),
             (true, false, false, .activeExternalUnmanaged, "Active · External", "已生效 · 外部开启"),
-            (false, false, true, .standbyManaged, "Standby · Managed", "待命 · 放电托管"),
+            (false, false, true, .standbyManaged, "Standby · Managed", "待命 · 本机托管"),
             (false, false, false, .offUnmanaged, "Off · Unmanaged", "未开启 · 未托管"),
         ]
         for (active, held, keepAwake, expected, expEn, expZh) in cases {
@@ -2671,8 +2829,10 @@ private enum WatchdogTestCases {
                 && stInit.isEffectivelyCharging
                 && !stInit.adapterBlocked
                 && stInit.physicalPowerFlow == .chargingOrHoldingAC
-                && stInit.clamshellSleepDisplayState == .standbyManaged,
-            "initial normal ceiling charging reflects AC green flow and standby clamshell"
+                && stInit.sleepDisabledActive
+                && stInit.sleepGuardHeldByUs
+                && stInit.clamshellSleepDisplayState == .activeManaged,
+            "initial normal ceiling charging reflects AC green flow and active 24/7 clamshell keep-awake"
         )
 
         func fetchLiveStatus(_ label: String) throws -> PowerStatus {
@@ -2765,9 +2925,10 @@ private enum WatchdogTestCases {
                 && stFloor.physicalPowerFlow == .chargingOrHoldingAC
                 && stFloor.cycleTransition == "hit_floor"
                 && stFloor.autoRestoredReason == "low_battery_floor"
-                && !stFloor.sleepGuardHeldByUs
-                && stFloor.clamshellSleepDisplayState == .standbyManaged,
-            "floor hit transitions to recharging, restores AC, and releases SleepGuard"
+                && stFloor.sleepDisabledActive
+                && stFloor.sleepGuardHeldByUs
+                && stFloor.clamshellSleepDisplayState == .activeManaged,
+            "floor hit transitions to recharging, restores AC, and retains 24/7 SleepGuard"
         )
 
         hw.telemetry.batteryPercent = 80
@@ -2898,10 +3059,11 @@ private enum WatchdogTestCases {
                 && !stOff.normalCeilingActive
                 && !stOff.adapterBlocked
                 && !stOff.chargeInhibited
-                && !stOff.sleepGuardHeldByUs
+                && stOff.sleepDisabledActive
+                && stOff.sleepGuardHeldByUs
                 && stOff.isEffectivelyCharging
                 && stOff.physicalPowerFlow == .chargingOrHoldingAC,
-            "interactive restore returns to system default charging (.off)"
+            "interactive restore returns to system default charging (.off) while retaining 24/7 keep-awake"
         )
 
         let fullResp = try client.send(IPCRequest(
@@ -3108,6 +3270,7 @@ final class WatchdogTests: XCTestCase {
     func testDaemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
     func testUIDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
     func testUIStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
+    func testAlwaysOnClamshellKeepAwakeLifecycle() throws { try WatchdogTestCases.alwaysOnClamshellKeepAwakeLifecycle() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -3142,6 +3305,7 @@ struct WatchdogTests {
     @Test func daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() throws { try WatchdogTestCases.daemonSelfUpdaterAtomicSwapSecurityAndConcurrency() }
     @Test func uiDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
     @Test func uiStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
+    @Test func alwaysOnClamshellKeepAwakeLifecycle() throws { try WatchdogTestCases.alwaysOnClamshellKeepAwakeLifecycle() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif

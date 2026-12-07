@@ -47,13 +47,44 @@ public enum SleepGuardError: Error, LocalizedError, Equatable {
         case .corruptSnapshot:
             return "Sleep snapshot file is corrupt; preserved without clobbering system sleep settings"
         case .externallyCleared:
-            return "SleepDisabled was cleared externally; exiting clamshell discharge without re-forcing pmset"
+            return "SleepDisabled was cleared externally; paused keep-awake without re-forcing pmset"
         }
     }
 }
 
 public final class LiveSleepSettingBackend: SleepSettingBackend {
-    public init() {}
+    private let settleTimeout: TimeInterval
+    private let pollInterval: TimeInterval
+
+    public init(settleTimeout: TimeInterval = 1.5, pollInterval: TimeInterval = 0.025) {
+        self.settleTimeout = settleTimeout
+        self.pollInterval = pollInterval
+    }
+
+    public static func waitForPropagation(
+        expected: Bool,
+        timeout: TimeInterval,
+        pollInterval: TimeInterval,
+        uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        read: () -> Bool?
+    ) -> Bool? {
+        var latest = read()
+        if latest == expected || timeout <= 0 {
+            return latest
+        }
+        let deadline = uptime() + timeout
+        let step = max(pollInterval, 0.001)
+        while latest != expected {
+            let remaining = deadline - uptime()
+            if remaining <= 0 {
+                break
+            }
+            sleep(min(step, remaining))
+            latest = read()
+        }
+        return latest
+    }
 
     public func readSleepDisabled() -> Bool? {
         let rc = smc_get_sleep_disabled()
@@ -86,6 +117,15 @@ public final class LiveSleepSettingBackend: SleepSettingBackend {
         if proc.terminationStatus != 0 {
             throw SleepGuardError.pmsetFailed(proc.terminationStatus, "")
         }
+
+        // pmset notifies powerd asynchronously and may exit 0 before IOPMrootDomain's
+        // SleepDisabled property updates; wait briefly for propagation before read-back.
+        _ = Self.waitForPropagation(
+            expected: disabled,
+            timeout: settleTimeout,
+            pollInterval: pollInterval,
+            read: { self.readSleepDisabled() }
+        )
     }
 }
 
@@ -292,7 +332,11 @@ public final class SleepGuard: SleepGuardProtocol {
                 throw SleepGuardError.readbackMismatch(expected: true, actual: after)
             }
         } catch {
-            if backend.readSleepDisabled() == false {
+            if case SleepGuardError.readbackMismatch = error {
+                // Keep snapshot when pmset exited 0 and only read-back lagged behind powerd:
+                // if powerd commits SleepDisabled=true moments later, the next acquire()
+                // reclaims verified ownership instead of misclassifying our write as external.
+            } else if backend.readSleepDisabled() == false {
                 try? FileManager.default.removeItem(at: url)
             }
             throw error
