@@ -14,7 +14,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20%7C%2027%20Verified-12151E?logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-12151E?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-12151E?logo=swift&logoColor=white)
-[![License: MIT](https://img.shields.io/badge/license-MIT-12151E)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-12151E)](LICENSE)
 
 <br>
 
@@ -108,4 +108,4 @@ Menu Bar Settings includes an **Auto Update** toggle (enabled by default) that c
 
 - [AI Agent Guide (`docs/ai-guide.md`)](docs/ai-guide.md) · [LLM Index (`llms.txt`)](llms.txt) · [Contributor Guide (`AGENTS.md`)](AGENTS.md)
 - [Security Policy](SECURITY.md) · [Contributing Guide](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
-- Licensed under the [MIT License](LICENSE).
+- Licensed under the [MITNC-1.0 License](LICENSE).

@@ -14,7 +14,7 @@
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20%7C%2027%20Verified-12151E?logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-12151E?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-12151E?logo=swift&logoColor=white)
-[![License: MIT](https://img.shields.io/badge/license-MIT-12151E)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-12151E)](LICENSE)
 
 <br>
 
@@ -108,4 +108,4 @@ mac-discharge version                                       # 比对 CLI 与守�
 
 - [AI 使用指南（`docs/ai-guide.md`）](docs/ai-guide.md) · [LLM 索引（`llms.txt`）](llms.txt) · [开发者指南（`AGENTS.md`）](AGENTS.md)
 - [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
-- 基于 [MIT License](LICENSE) 开源。
+- 基于 [MITNC-1.0 License](LICENSE) 发布。
