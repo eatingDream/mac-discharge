@@ -3370,6 +3370,255 @@ private enum WatchdogTestCases {
         let wireRoundTrip = try JSONDecoder().decode(PowerStatus.self, from: JSONEncoder().encode(stUnpluggedLimit))
         check(wireRoundTrip == stUnpluggedLimit, "PowerStatus JSON wire round-trip preserves all UI-bound fields identically")
     }
+
+    static func externalSleepPauseNeverSilentlyDropsOrBlocksAC() throws {
+        // 1. Exact reproduction: external_sleep_restored -> battery charges to maxBatteryPercent (hit_ceiling)
+        //    in CHIE cycling mode must NOT silently wipe autoRestoredReason, must NOT block AC unprotected,
+        //    and must NOT fight pmset disablesleep 0.
+        let hw = MockHardware()
+        hw.telemetry.chargeInhibitAvailable = false
+        hw.telemetry.batteryPercent = 60
+        hw.telemetry.clamshellClosed = true
+        let sb = MockSleepBackend()
+        let snap = NSTemporaryDirectory() + "md-ext-ceiling-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snap) }
+        let rt = InMemoryRuntimeStateStore()
+        var fakeUptime: TimeInterval = 1000.0
+        let ctrl = DischargeController(
+            hardware: hw,
+            sleepGuard: SleepGuard(backend: sb, snapshotPath: snap, bootUUIDProvider: { "BOOT-EXT-CEIL" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, normalMaxBatteryPercent: 80, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rt,
+            uptimeProvider: { fakeUptime }
+        )
+
+        let stOn = try ctrl.setEnabled(true)
+        check(stOn.adapterBlocked && stOn.sleepDisabledActive && stOn.sleepGuardHeldByUs, "initial discharge holds CHIE block and SleepGuard")
+
+        // External tool clears SleepDisabled=0 mid-session
+        sb.sleepDisabled = false
+        let writesAfterExternal = sb.writeHistory.count
+        check(ctrl.reconcileTick() == .autoRestoredExternalSleep, "external clear triggers autoRestoredExternalSleep")
+        let stPaused = ctrl.status()
+        check(
+            !hw.telemetry.adapterBlocked
+                && stPaused.cyclePhase == .recharging
+                && stPaused.autoRestoredReason == "external_sleep_restored"
+                && stPaused.autoRestoredAtPercent == 60
+                && !stPaused.sleepDisabledActive
+                && rt.stored?.sleepGuardPausedByExternalClear == true
+                && sb.writeHistory.count == writesAfterExternal,
+            "external clear restores CHIE=0x00, persists pause flag, and records external_sleep_restored at 60%"
+        )
+
+        // Battery charges up to 85% ceiling -> MUST stay in recharging with external_sleep_restored, never zombie-discharge!
+        hw.telemetry.batteryPercent = 85
+        let outCeiling1 = ctrl.reconcileTick()
+        let stCeiling1 = ctrl.status()
+        check(
+            outCeiling1 == .chargingToCeiling
+                && !hw.telemetry.adapterBlocked
+                && stCeiling1.cyclePhase == .recharging
+                && stCeiling1.cycleTransition == nil
+                && stCeiling1.autoRestoredReason == "external_sleep_restored"
+                && stCeiling1.autoRestoredAtPercent == 60
+                && !stCeiling1.sleepDisabledActive
+                && sb.writeHistory.count == writesAfterExternal,
+            "hit_ceiling while paused by external clear must NOT wipe autoRestoredReason, block AC, or fight pmset"
+        )
+        let savesAfterCeiling1 = rt.saveHistory.count
+        _ = ctrl.reconcileTick()
+        check(
+            rt.saveHistory.count == savesAfterCeiling1 && sb.writeHistory.count == writesAfterExternal,
+            "repeated ticks at ceiling while paused do not churn runtime_state.json or pmset"
+        )
+
+        // 2. Non-clamshell user actions preserve external_sleep_restored and never block AC unprotected
+        hw.telemetry.batteryPercent = 75
+        let stManualRech = try ctrl.forceRecharge()
+        check(
+            stManualRech.cycleTransition == "manual_recharge"
+                && stManualRech.autoRestoredReason == "external_sleep_restored"
+                && !hw.telemetry.adapterBlocked
+                && sb.writeHistory.count == writesAfterExternal,
+            "forceRecharge preserves external_sleep_restored without re-forcing pmset"
+        )
+
+        var forceDischargeThrewExternal = false
+        do {
+            _ = try ctrl.forceDischarge()
+        } catch SleepGuardError.externallyCleared {
+            forceDischargeThrewExternal = true
+        }
+        check(
+            forceDischargeThrewExternal
+                && !hw.telemetry.adapterBlocked
+                && ctrl.status().autoRestoredReason == "external_sleep_restored"
+                && sb.writeHistory.count == writesAfterExternal,
+            "forceDischarge while plugged and paused fails closed with externallyCleared instead of blocking AC"
+        )
+
+        // Switching to normal mode at >= normalMaxBatteryPercent (CHIE sailing) must NOT block AC or hide pause reason
+        hw.telemetry.batteryPercent = 85
+        let stNormal = try ctrl.setMode(.normal)
+        check(
+            stNormal.controlMode == .normal
+                && !stNormal.normalCeilingActive
+                && !hw.telemetry.adapterBlocked
+                && stNormal.autoRestoredReason == "external_sleep_restored"
+                && sb.writeHistory.count == writesAfterExternal,
+            "setMode(.normal) skips CHIE sailing while paused and preserves external_sleep_restored"
+        )
+        fakeUptime += 120.0
+        _ = ctrl.reconcileTick()
+        check(
+            !hw.telemetry.adapterBlocked
+                && !ctrl.status().normalCeilingActive
+                && ctrl.status().autoRestoredReason == "external_sleep_restored"
+                && sb.writeHistory.count == writesAfterExternal,
+            "normal CHIE sailing reconcile stays non-blocking and visible while paused"
+        )
+
+        // Switching to controlOff preserves external_sleep_restored while 24/7 clamshellKeepAwake is still on
+        let stOff = try ctrl.setEnabled(false)
+        check(
+            stOff.controlOff
+                && stOff.autoRestoredReason == "external_sleep_restored"
+                && sb.writeHistory.count == writesAfterExternal,
+            "controlOff preserves external_sleep_restored without fighting pmset"
+        )
+
+        // 3. Passthrough charge inhibit (no AC block) still works while keeping external_sleep_restored visible
+        _ = try ctrl.setMode(.normal, overrideNormalCeilingEnabled: true)
+        hw.telemetry.chargeInhibitAvailable = true
+        hw.telemetry.batteryPercent = 85
+        let outPassthrough = ctrl.reconcileTick()
+        let stPassthrough = ctrl.status()
+        check(
+            outPassthrough == .normalCeilingHoldingPassthrough
+                && hw.telemetry.chargeInhibited
+                && !hw.telemetry.adapterBlocked
+                && stPassthrough.autoRestoredReason == "external_sleep_restored"
+                && sb.writeHistory.count == writesAfterExternal,
+            "passthrough charge limit still functions while external_sleep_restored remains visible"
+        )
+        hw.telemetry.chargeInhibited = false
+        hw.telemetry.chargeInhibitAvailable = false
+
+        // 4. Pause flag survives daemon restart even when thermal_safety temporarily overrides autoRestoredReason
+        let rtTherm = InMemoryRuntimeStateStore()
+        let sbTherm = MockSleepBackend()
+        let snapTherm = NSTemporaryDirectory() + "md-ext-therm-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapTherm) }
+        let hwTherm = MockHardware()
+        hwTherm.telemetry.batteryPercent = 70
+        let ctrlT1 = DischargeController(
+            hardware: hwTherm,
+            sleepGuard: SleepGuard(backend: sbTherm, snapshotPath: snapTherm, bootUUIDProvider: { "BOOT-EXT-T" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtTherm
+        )
+        ctrlT1.startup()
+        check(sbTherm.sleepDisabled == true, "initial 24/7 SleepGuard held before external clear")
+        sbTherm.sleepDisabled = false
+        let writesTherm = sbTherm.writeHistory.count
+        check(ctrlT1.reconcileTick() == .autoRestoredExternalSleep, "external clear paused ctrlT1")
+        // Simulate thermal_safety overwriting autoRestoredReason while sleepGuardPausedByExternalClear is persisted
+        rtTherm.stored?.autoRestoredReason = "thermal_safety"
+        check(rtTherm.stored?.sleepGuardPausedByExternalClear == true, "RuntimeState persists sleepGuardPausedByExternalClear independently")
+
+        // Backwards-compatible legacy JSON without sleepGuardPausedByExternalClear infers true from external_sleep_restored
+        let legacyRTData = #"{"version":1,"controlMode":"managed","cyclePhase":"recharging","pendingRestore":false,"autoRestoredReason":"external_sleep_restored","updatedAtISO":"2026-12-21T00:00:00Z"}"#.data(using: .utf8)!
+        let decodedLegacyRT = try JSONDecoder().decode(RuntimeState.self, from: legacyRTData)
+        check(decodedLegacyRT.sleepGuardPausedByExternalClear == true, "legacy RuntimeState infers sleepGuardPausedByExternalClear from external_sleep_restored")
+
+        let ctrlT2 = DischargeController(
+            hardware: hwTherm,
+            sleepGuard: SleepGuard(backend: sbTherm, snapshotPath: snapTherm, bootUUIDProvider: { "BOOT-EXT-T" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, normalMaxBatteryPercent: 100, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: rtTherm
+        )
+        ctrlT2.startup()
+        hwTherm.telemetry.batteryTempC = 38.0
+        _ = ctrlT2.reconcileTick()
+        _ = ctrlT2.reconcileTick() // Thermal hysteresis cleared; sleepGuard must STILL remain paused!
+        check(
+            !sbTherm.sleepDisabled && sbTherm.writeHistory.count == writesTherm,
+            "restarted daemon keeps external-clear pause after thermal_safety cools down"
+        )
+        let stAfterClear = try ctrlT2.forceRecharge()
+        check(
+            stAfterClear.autoRestoredReason == "external_sleep_restored" && sbTherm.writeHistory.count == writesTherm,
+            "clearing transient thermal_safety restores visible external_sleep_restored while paused"
+        )
+
+        // 5. Explicit re-enable re-arms SleepGuard and allows hit_ceiling discharge cleanly
+        hwTherm.telemetry.batteryPercent = 85
+        let stRearmed = try ctrlT2.updateConfig(clamshellKeepAwake: true)
+        check(
+            stRearmed.sleepDisabledActive
+                && stRearmed.sleepGuardHeldByUs
+                && stRearmed.autoRestoredReason == nil
+                && stRearmed.cyclePhase == .discharging
+                && stRearmed.cycleTransition == "hit_ceiling"
+                && hwTherm.telemetry.adapterBlocked
+                && rtTherm.stored?.sleepGuardPausedByExternalClear == false,
+            "explicit clamshellKeepAwake=true re-arms SleepGuard and resumes hit_ceiling discharge safely"
+        )
+
+        // 6. Explicit opt-out (clamshellKeepAwake=false) clears pause and allows CHIE cycling intentionally
+        sbTherm.sleepDisabled = false
+        let writesBeforeOptOut = sbTherm.writeHistory.count
+        check(ctrlT2.reconcileTick() == .autoRestoredExternalSleep, "second external clear pauses again")
+        let stOptOut = try ctrlT2.updateConfig(clamshellKeepAwake: false)
+        check(
+            !stOptOut.clamshellKeepAwake
+                && stOptOut.autoRestoredReason == nil
+                && stOptOut.cyclePhase == .discharging
+                && hwTherm.telemetry.adapterBlocked
+                && !sbTherm.sleepDisabled
+                && sbTherm.writeHistory.count == writesBeforeOptOut,
+            "explicit clamshellKeepAwake=false clears pause and allows CHIE cycling without pmset writes"
+        )
+
+        // 7. Unplugged discharging + external clear -> plugging AC in must NOT block AC unprotected
+        let hwPlug = MockHardware()
+        hwPlug.telemetry.batteryPercent = 65
+        hwPlug.telemetry.physicallyPluggedIn = false
+        hwPlug.telemetry.externalConnected = false
+        hwPlug.telemetry.rawExternalConnected = false
+        let sbPlug = MockSleepBackend()
+        let snapPlug = NSTemporaryDirectory() + "md-ext-plug-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: snapPlug) }
+        let ctrlPlug = DischargeController(
+            hardware: hwPlug,
+            sleepGuard: SleepGuard(backend: sbPlug, snapshotPath: snapPlug, bootUUIDProvider: { "BOOT-EXT-P" }),
+            configStore: InMemoryConfigStore(AppConfig(minBatteryPercent: 20, maxBatteryPercent: 85, clamshellKeepAwake: true)),
+            handoffStore: InMemoryHandoffStore(),
+            runtimeStateStore: InMemoryRuntimeStateStore()
+        )
+        _ = try ctrlPlug.setEnabled(true)
+        check(ctrlPlug.status().cyclePhase == .discharging && !hwPlug.telemetry.adapterBlocked && sbPlug.sleepDisabled, "unplugged managed discharging holds SleepGuard")
+        sbPlug.sleepDisabled = false
+        let writesPlug = sbPlug.writeHistory.count
+        check(ctrlPlug.reconcileTick() == .autoRestoredExternalSleep, "external clear detected while unplugged in discharging")
+        hwPlug.telemetry.physicallyPluggedIn = true
+        hwPlug.telemetry.externalConnected = true
+        hwPlug.telemetry.rawExternalConnected = true
+        check(ctrlPlug.reconcileTick() == .autoRestoredExternalSleep, "plugging in while paused refuses to block AC and exits to recharging")
+        let stPlugged = ctrlPlug.status()
+        check(
+            !hwPlug.telemetry.adapterBlocked
+                && stPlugged.cyclePhase == .recharging
+                && stPlugged.autoRestoredReason == "external_sleep_restored"
+                && !sbPlug.sleepDisabled
+                && sbPlug.writeHistory.count == writesPlug,
+            "plugged-in transition while paused stays on AC with external_sleep_restored and zero pmset writes"
+        )
+    }
 }
 
 #if canImport(XCTest)
@@ -3404,6 +3653,7 @@ final class WatchdogTests: XCTestCase {
     func testUIDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
     func testUIStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
     func testAlwaysOnClamshellKeepAwakeLifecycle() throws { try WatchdogTestCases.alwaysOnClamshellKeepAwakeLifecycle() }
+    func testExternalSleepPauseNeverSilentlyDropsOrBlocksAC() throws { try WatchdogTestCases.externalSleepPauseNeverSilentlyDropsOrBlocksAC() }
     func testLiveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #elseif canImport(Testing)
@@ -3439,6 +3689,7 @@ struct WatchdogTests {
     @Test func uiDaemonInteractiveSmokeLifecycle() throws { try WatchdogTestCases.uiDaemonInteractiveSmokeLifecycle() }
     @Test func uiStateReflectionContractAndRangeValidation() throws { try WatchdogTestCases.uiStateReflectionContractAndRangeValidation() }
     @Test func alwaysOnClamshellKeepAwakeLifecycle() throws { try WatchdogTestCases.alwaysOnClamshellKeepAwakeLifecycle() }
+    @Test func externalSleepPauseNeverSilentlyDropsOrBlocksAC() throws { try WatchdogTestCases.externalSleepPauseNeverSilentlyDropsOrBlocksAC() }
     @Test func liveHardwareReadOnlyProbeIfEnabled() throws { try WatchdogTestCases.liveHardwareReadOnlyProbeIfEnabled() }
 }
 #endif
