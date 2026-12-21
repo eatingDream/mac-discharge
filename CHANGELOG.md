@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.1](https://github.com/eatingDream/mac-discharge/compare/v2.5.0...v2.5.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **watchdog:** persist external sleep pause and fail closed on AC blocking ([#34](https://github.com/eatingDream/mac-discharge/issues/34)) ([be446fa](https://github.com/eatingDream/mac-discharge/commit/be446fa2f99684f7d67584684153b6860d0d4609))
+
 ## [2.5.0](https://github.com/eatingDream/mac-discharge/compare/v2.4.1...v2.5.0) (2026-12-07)
 
 
