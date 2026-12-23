@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.2](https://github.com/eatingDream/mac-discharge/compare/v2.5.1...v2.5.2) (2026-12-23)
+
+
+### Documentation
+
+* **readme:** add prebuilt release install instructions above source build ([1327375](https://github.com/eatingDream/mac-discharge/commit/13273759f3bd892ec37f97105f516e365580f990))
+
 ## [2.5.1](https://github.com/eatingDream/mac-discharge/compare/v2.5.0...v2.5.1) (2026-12-21)
 
 
