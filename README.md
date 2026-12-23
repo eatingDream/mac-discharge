@@ -58,7 +58,27 @@ Intel Macs (`x86_64`, including T2 models) and desktop Macs without an internal 
 
 ## Quick Start
 
-Requires an Apple Silicon Mac (`arm64`), macOS 13+, and Xcode Command Line Tools (`swift`, `clang`):
+Requires an Apple Silicon MacBook (`arm64`) running macOS 13+.
+
+### Option A: Prebuilt Release (recommended)
+
+No Xcode or compiler required. Download the latest `arm64` archive from [GitHub Releases](https://github.com/eatingDream/mac-discharge/releases/latest) (contains `MacDischarge.app`, `bin/{mac-discharge,mac-discharge-daemon}`, and `scripts/{install,uninstall}.sh`) and run the installer:
+
+```sh
+# 1. Fetch the latest arm64 release tarball (e.g. mac-discharge-v2.5.1-macos-arm64.tar.gz)
+TAG="$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/eatingDream/mac-discharge/releases/latest)")"
+curl -fLO "https://github.com/eatingDream/mac-discharge/releases/download/${TAG}/mac-discharge-${TAG}-macos-arm64.tar.gz"
+
+# 2. Extract into a dedicated folder (archive entries sit at tarball root) and install
+mkdir -p mac-discharge && tar -xzf "mac-discharge-${TAG}-macos-arm64.tar.gz" -C mac-discharge
+cd mac-discharge && ./scripts/install.sh
+```
+
+> If you downloaded the tarball with a browser instead of `curl`, clear the quarantine attribute first (`xattr -dr com.apple.quarantine mac-discharge`) because release artifacts are ad-hoc signed (`install.sh` runs `codesign --verify --strict` before touching system files).
+
+### Option B: Build from Source
+
+Requires Xcode Command Line Tools (`swift`, `clang`):
 
 ```sh
 # 1. Run deterministic unit tests

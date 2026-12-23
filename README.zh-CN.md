@@ -58,7 +58,27 @@
 
 ## 快速开始
 
-环境要求：Apple Silicon Mac（`arm64`）、macOS 13+ 与 Xcode 命令行工具（`swift`、`clang`）：
+运行环境：Apple Silicon MacBook（`arm64`），macOS 13+。
+
+### 方式 A：预编译发行版（推荐）
+
+无需安装 Xcode 或编译器。直接从 [GitHub Releases](https://github.com/eatingDream/mac-discharge/releases/latest) 下载最新 `arm64` 预编译压缩包（内含 `MacDischarge.app`、`bin/{mac-discharge,mac-discharge-daemon}` 与 `scripts/{install,uninstall}.sh`）并运行安装脚本：
+
+```sh
+# 1. 下载最新 arm64 发布包（例如 mac-discharge-v2.5.1-macos-arm64.tar.gz）
+TAG="$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/eatingDream/mac-discharge/releases/latest)")"
+curl -fLO "https://github.com/eatingDream/mac-discharge/releases/download/${TAG}/mac-discharge-${TAG}-macos-arm64.tar.gz"
+
+# 2. 解压到独立目录（压缩包内文件位于根目录）并安装
+mkdir -p mac-discharge && tar -xzf "mac-discharge-${TAG}-macos-arm64.tar.gz" -C mac-discharge
+cd mac-discharge && ./scripts/install.sh
+```
+
+> 若通过浏览器而非 `curl` 下载压缩包，由于预编译产物采用 ad-hoc 签名（`install.sh` 会在修改系统前执行 `codesign --verify --strict`），请先对解压目录清除隔离属性再安装：`xattr -dr com.apple.quarantine mac-discharge`。
+
+### 方式 B：从源码构建
+
+需要 Xcode 命令行工具（`swift`、`clang`）：
 
 ```sh
 # 1. 运行确定性单元测试
