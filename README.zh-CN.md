@@ -11,6 +11,7 @@
 [English](README.md) | **简体中文** · [AI 指南](docs/ai-guide.md) · [`llms.txt`](llms.txt) · [安全策略](SECURITY.md)
 
 [![CI](https://github.com/eatingDream/mac-discharge/actions/workflows/ci.yml/badge.svg)](https://github.com/eatingDream/mac-discharge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/eatingDream/mac-discharge?color=12151E)](https://github.com/eatingDream/mac-discharge/releases/latest)
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20%7C%2027%20Verified-12151E?logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-12151E?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-12151E?logo=swift&logoColor=white)
@@ -65,7 +66,7 @@
 无需安装 Xcode 或编译器。直接从 [GitHub Releases](https://github.com/eatingDream/mac-discharge/releases/latest) 下载最新 `arm64` 预编译压缩包（内含 `MacDischarge.app`、`bin/{mac-discharge,mac-discharge-daemon}` 与 `scripts/{install,uninstall}.sh`）并运行安装脚本：
 
 ```sh
-# 1. 下载最新 arm64 发布包（例如 mac-discharge-v2.5.1-macos-arm64.tar.gz）
+# 1. 下载最新 arm64 发布包（例如 mac-discharge-v2.5.2-macos-arm64.tar.gz）
 TAG="$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/eatingDream/mac-discharge/releases/latest)")"
 curl -fLO "https://github.com/eatingDream/mac-discharge/releases/download/${TAG}/mac-discharge-${TAG}-macos-arm64.tar.gz"
 

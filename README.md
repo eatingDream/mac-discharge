@@ -11,6 +11,7 @@ Native Swift + C utility with a privilege-separated root SMC daemon, `CDHash`-ve
 **English** | [简体中文](README.zh-CN.md) · [AI Guide](docs/ai-guide.md) · [`llms.txt`](llms.txt) · [Security](SECURITY.md)
 
 [![CI](https://github.com/eatingDream/mac-discharge/actions/workflows/ci.yml/badge.svg)](https://github.com/eatingDream/mac-discharge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/eatingDream/mac-discharge?color=12151E)](https://github.com/eatingDream/mac-discharge/releases/latest)
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20%7C%2027%20Verified-12151E?logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-12151E?logo=apple&logoColor=white)
 ![Swift](https://img.shields.io/badge/Swift-5.9%2B-12151E?logo=swift&logoColor=white)
@@ -65,7 +66,7 @@ Requires an Apple Silicon MacBook (`arm64`) running macOS 13+.
 No Xcode or compiler required. Download the latest `arm64` archive from [GitHub Releases](https://github.com/eatingDream/mac-discharge/releases/latest) (contains `MacDischarge.app`, `bin/{mac-discharge,mac-discharge-daemon}`, and `scripts/{install,uninstall}.sh`) and run the installer:
 
 ```sh
-# 1. Fetch the latest arm64 release tarball (e.g. mac-discharge-v2.5.1-macos-arm64.tar.gz)
+# 1. Fetch the latest arm64 release tarball (e.g. mac-discharge-v2.5.2-macos-arm64.tar.gz)
 TAG="$(basename "$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/eatingDream/mac-discharge/releases/latest)")"
 curl -fLO "https://github.com/eatingDream/mac-discharge/releases/download/${TAG}/mac-discharge-${TAG}-macos-arm64.tar.gz"
 
