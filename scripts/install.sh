@@ -131,6 +131,17 @@ rm -f "$TARGET_HOME/Library/LaunchAgents/com.macdischarge.updater.plist" \
       "$TARGET_HOME/.local/libexec/mac-discharge-ops"
 
 # Stop running Menu Bar app cleanly before swapping bundle
+MENUBAR_LABEL="com.macdischarge.menubar"
+MENUBAR_PLIST="$TARGET_HOME/Library/LaunchAgents/${MENUBAR_LABEL}.plist"
+if [[ -f "$MENUBAR_PLIST" && ! -L "$MENUBAR_PLIST" ]]; then
+    launchctl bootout "gui/$TARGET_UID/$MENUBAR_LABEL" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        if ! launchctl print "gui/$TARGET_UID/$MENUBAR_LABEL" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+fi
 pkill -u "$TARGET_UID" -x MacDischarge 2>/dev/null || true
 sleep 0.2
 
@@ -163,8 +174,7 @@ chmod 0755 "$CLI_STAGE"
 mv -f "$CLI_STAGE" "$CLI_DST"
 
 # Update legacy LaunchAgent plist path safely if it exists (no sed interpolation)
-MENUBAR_PLIST="$TARGET_HOME/Library/LaunchAgents/com.macdischarge.menubar.plist"
-if [[ -f "$MENUBAR_PLIST" ]]; then
+if [[ -f "$MENUBAR_PLIST" && ! -L "$MENUBAR_PLIST" ]]; then
     CUR_ARG0="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$MENUBAR_PLIST" 2>/dev/null || true)"
     if [[ "$CUR_ARG0" == "/Applications/MacDischarge.app/Contents/MacOS/MacDischarge" ]]; then
         /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $APP_DST/Contents/MacOS/MacDischarge" "$MENUBAR_PLIST"
@@ -269,7 +279,13 @@ for _ in $(seq 1 30); do
 done
 
 if [[ "$NO_LAUNCH" -eq 0 ]]; then
-    launchctl asuser "$TARGET_UID" open "$APP_DST" >/dev/null 2>&1 || true
+    if [[ -f "$MENUBAR_PLIST" && ! -L "$MENUBAR_PLIST" ]]; then
+        launchctl bootstrap "gui/$TARGET_UID" "$MENUBAR_PLIST" >/dev/null 2>&1 \
+            || launchctl asuser "$TARGET_UID" open "$APP_DST" >/dev/null 2>&1 \
+            || true
+    else
+        launchctl asuser "$TARGET_UID" open "$APP_DST" >/dev/null 2>&1 || true
+    fi
 fi
 
 echo "Installed MacDischarge:"
