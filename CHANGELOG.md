@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.5.3](https://github.com/eatingDream/mac-discharge/compare/v2.5.2...v2.5.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **daemon,install:** reuse stable tick status sample and reload menubar agent on upgrade ([#38](https://github.com/eatingDream/mac-discharge/issues/38)) ([4cbaeef](https://github.com/eatingDream/mac-discharge/commit/4cbaeefba9f70ee172be5a65f95f1716eba048c7))
+
 ## [2.5.2](https://github.com/eatingDream/mac-discharge/compare/v2.5.1...v2.5.2) (2026-12-23)
 
 
