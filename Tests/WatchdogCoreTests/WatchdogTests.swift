@@ -70,6 +70,7 @@ private final class MockHardware: HardwarePowerBackend {
     )
     var bootUUID: String? = "BOOT-UUID-AAA"
     var readCount: Int = 0
+    var onNextRead: (() -> Void)?
     var writeHistory: [Bool] = []
     var inhibitHistory: [Bool] = []
     var failAllWrites = false
@@ -82,7 +83,11 @@ private final class MockHardware: HardwarePowerBackend {
         stateLock.lock()
         defer { stateLock.unlock() }
         readCount += 1
-        return telemetry
+        let sample = telemetry
+        let hook = onNextRead
+        onNextRead = nil
+        hook?()
+        return sample
     }
 
     func currentBootUUID() -> String? {
@@ -516,11 +521,14 @@ private enum WatchdogTestCases {
         check(ctrl.status().chargeTargetActive == true && !hw.telemetry.adapterBlocked, "enters chargeTargetActive toward 80%")
 
         hw.telemetry.batteryPercent = 60
+        let chargingReads = hw.readCount
         check(ctrl.reconcileTick() == .chargingToCeiling && !hw.telemetry.chargeInhibited, "charging toward ceiling")
+        check(ctrl.status().batteryPercent == 60 && hw.readCount == chargingReads + 1, "stable recharge reads once")
 
         hw.telemetry.batteryPercent = 80
         check(ctrl.reconcileTick() == .holdingCeilingPassthrough && hw.telemetry.chargeInhibited, "engages charge-inhibit at 80%")
 
+        check(ctrl.status().chargeInhibited && hw.readCount >= chargingReads + 3, "charge-inhibit transition publishes fresh hardware read-back")
         hw.telemetry.batteryPercent = 78
         check(ctrl.reconcileTick() == .holdingCeilingPassthrough && hw.telemetry.chargeInhibited && ctrl.status().cyclePhase == .holding, "hysteresis holds inhibit above max-3")
 
@@ -1193,7 +1201,21 @@ private enum WatchdogTestCases {
         _ = try ctrl.setEnabled(true)
         check(ctrl.recommendedPollSchedule() == PollSchedule(intervalSeconds: 5.0, leewaySeconds: 1.0), "active discharge > min+3 uses 5s / 1s leeway")
         hw.telemetry.batteryPercent = 23
+        let beforeTick = hw.readCount
         _ = ctrl.reconcileTick()
+        check(ctrl.status().batteryPercent == 23 && hw.readCount == beforeTick + 1, "stable tick shares only its own sensor read")
+        hw.onNextRead = {
+            hw.telemetry.batteryPercent = 22
+            ctrl.invalidateStatusCache()
+        }
+        _ = ctrl.reconcileTick()
+        check(ctrl.status().batteryPercent == 22 && hw.readCount == beforeTick + 3, "power notification during the sweep requires a new read")
+        hw.onNextRead = {
+            hw.telemetry.batteryPercent = 21
+            fakeUptime += 1
+        }
+        _ = ctrl.reconcileTick()
+        check(ctrl.status().batteryPercent == 21 && hw.readCount == beforeTick + 5, "slow tick must not extend the lifetime of old telemetry")
         check(ctrl.recommendedPollSchedule() == PollSchedule(intervalSeconds: 2.0, leewaySeconds: 0.3), "near-floor <= min+3 uses 2s / 0.3s leeway")
 
         // Non-blocking status() while pmset blocks controller lock on a background thread

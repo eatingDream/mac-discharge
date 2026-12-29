@@ -569,6 +569,7 @@ public final class DischargeController {
     private var cachedStatus: PowerStatus? = nil
     private var cachedStatusUptime: TimeInterval = -Double.infinity
     private var cachedStatusValid: Bool = false
+    private var cacheGeneration: UInt64 = 0
 
     public let instanceId: String
     public let daemonBuildId: String
@@ -646,16 +647,24 @@ public final class DischargeController {
     public func invalidateStatusCache() {
         statusLock.lock()
         cachedStatusValid = false
+        cacheGeneration &+= 1
         statusLock.unlock()
     }
 
-    private func updateCachedStatus(_ status: PowerStatus, valid: Bool = true) {
+    @discardableResult
+    private func updateCachedStatus(
+        _ status: PowerStatus, valid: Bool = true,
+        sampledAt: TimeInterval? = nil, generation: UInt64? = nil
+    ) -> Bool {
         let nowUp = uptimeProvider()
         statusLock.lock()
+        defer { statusLock.unlock() }
+        if let generation, generation != cacheGeneration { return false }
+        if let sampledAt, !(0...min(0.25, max(0, statusCacheTTL))).contains(nowUp - sampledAt) { return false }
         cachedStatus = status
-        cachedStatusUptime = nowUp
+        cachedStatusUptime = sampledAt ?? nowUp
         cachedStatusValid = valid
-        statusLock.unlock()
+        return true
     }
 
     // Adaptive timer schedule:
@@ -1463,7 +1472,20 @@ public final class DischargeController {
     public func reconcileTick() -> ReconcileOutcome {
         lock.lock()
         defer { lock.unlock() }
-        let outcome = reconcileLocked()
+        // The safety decision always uses fresh telemetry. Only reuse this very
+        // tick's read for presentation, never for a write, read-back or next tick.
+        statusLock.lock()
+        let generation = cacheGeneration
+        statusLock.unlock()
+        let started = uptimeProvider()
+        var sample: PowerTelemetry?
+        let outcome = reconcileLocked(onStableSample: { sample = $0 })
+        if let sample, sample.smcAvailable, sample.adapterControlAvailable,
+           sample.batteryPercent >= 0, sample.batteryTempValid, !sample.batteryTempFault,
+           !pendingRestore, !thermalLockoutActive, !shuttingDown, !frozenForLifecycle {
+            let status = buildStatusWithTelemetryLocked(daemonRunning: true, telem: sample)
+            if updateCachedStatus(status, sampledAt: started, generation: generation) { return outcome }
+        }
         refreshCachedStatusLocked(telem: nil)
         return outcome
     }
@@ -2774,7 +2796,9 @@ public final class DischargeController {
         return buildStatusLocked(daemonRunning: true)
     }
 
-    private func reconcileLocked() -> ReconcileOutcome {
+    // Opt in only at steady-state exits where no adapter or charge-control
+    // write was attempted. All other exits retain the independent hardware sweep.
+    private func reconcileLocked(onStableSample: ((PowerTelemetry) -> Void)? = nil) -> ReconcileOutcome {
         checkHandoffExpiryLocked()
 
         // 1. Highest priority: pendingRestore must verify CHIE=0x00, !chargeInhibited, and SleepGuard (when releasing).
@@ -2817,7 +2841,7 @@ public final class DischargeController {
 
         // 2. Normal mode: enforce optional normal charge ceiling or keep hardware clean.
         if controlMode == .normal {
-            return reconcileNormalLocked(bypassCooldown: false)
+            return reconcileNormalLocked(bypassCooldown: false, onStableSample: onStableSample)
         }
 
         // 3. Managed mode state machine
@@ -2985,6 +3009,7 @@ public final class DischargeController {
                 }
             }
 
+            if !telem.chargeInhibited { onStableSample?(telem) }
             return .holdingBlock
 
         case .recharging:
@@ -3118,6 +3143,7 @@ public final class DischargeController {
                 }
             }
 
+            if sgOutcome == nil && !telem.chargeInhibited { onStableSample?(telem) }
             return sgOutcome ?? .chargingToCeiling
 
         case .holding:
@@ -3154,6 +3180,7 @@ public final class DischargeController {
                     bumpRevLocked()
                     return .resumedCeilingCharge
                 }
+                if sgOutcome == nil && !telem.chargeInhibited { onStableSample?(telem) }
                 return sgOutcome ?? .holdingCeilingFull
             }
 
@@ -3196,6 +3223,7 @@ public final class DischargeController {
                         return .hardwareError(error.localizedDescription)
                     }
                 }
+                if sgOutcome == nil && telem.chargeInhibited { onStableSample?(telem) }
                 return sgOutcome ?? .holdingCeilingPassthrough
             }
 
@@ -3215,7 +3243,9 @@ public final class DischargeController {
         }
     }
 
-    private func reconcileNormalLocked(bypassCooldown: Bool) -> ReconcileOutcome {
+    private func reconcileNormalLocked(
+        bypassCooldown: Bool, onStableSample: ((PowerTelemetry) -> Void)? = nil
+    ) -> ReconcileOutcome {
         let telem = hardware.readTelemetry()
 
         if !normalCeilingEnabled || config.normalMaxBatteryPercent >= 100 {
@@ -3242,6 +3272,7 @@ public final class DischargeController {
             if let sgOutcome = reconcileAlwaysOnSleepGuardLocked(telem: telem) {
                 return sgOutcome
             }
+            onStableSample?(telem)
             return .idle
         }
 
